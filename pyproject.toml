@@ -1,0 +1,23 @@
+[project]
+name = "treadmill"
+version = "0.1.0"
+description = "Control a FitShow FS-9f1b07 treadmill over Bluetooth LE from a Mac"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["bleak"]
+
+[project.scripts]
+treadmill = "treadmill.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/treadmill"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
