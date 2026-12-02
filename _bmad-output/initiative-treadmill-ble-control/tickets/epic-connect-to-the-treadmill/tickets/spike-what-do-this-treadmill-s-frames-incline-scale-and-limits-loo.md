@@ -5,7 +5,7 @@ title: "What do this treadmill's frames, incline scale and limits look like?"
 parent: epic-connect-to-the-treadmill
 covers: [R5]
 after: [1]
-refined: false
+refined: true
 hitl: true
 risk: high
 ---
