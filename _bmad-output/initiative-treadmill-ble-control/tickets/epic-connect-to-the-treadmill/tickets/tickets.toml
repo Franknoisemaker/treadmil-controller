@@ -1,0 +1,25 @@
+# Stories of epic-connect-to-the-treadmill, in build order.
+
+[[entry]]
+id = 1
+type = "story"
+title = "The owner connects to the treadmill and sees its live frames"
+description = "From a fresh checkout the owner runs the app, picks FS-9f1b07 from a scan, and sees its services, the chosen channels and live raw frames. The owner runs it beside the powered treadmill."
+verify = "Beside the powered treadmill, the scan flags FS-9f1b07, connecting logs its GATT layout and picked channels, raw frames print, and the UUIDs are recorded."
+covers = ["R1", "R2", "R3", "R4"]
+after = []
+hitl = true
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 2
+type = "spike"
+title = "What do this treadmill's frames, incline scale and limits look like?"
+description = "While the app records, the owner starts the belt from the treadmill's console and changes speed and incline; the captured frames answer the frame layout, incline scale and limits questions. Builds on story 1's connection."
+verify = "A findings note records the INFO/DATA byte layout, incline scale and max speed/incline, each backed by captured frames."
+covers = ["R5"]
+after = [1]
+hitl = true
+risk = "high"
+refine = true

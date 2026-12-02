@@ -1,0 +1,24 @@
+# Epics of initiative-treadmill-ble-control, in build order. Adopted verbatim from the PRD epic map (E01..E03).
+
+[[epic]]
+id = 1
+slug = "epic-connect-to-the-treadmill"
+title = "Connect to the treadmill"
+description = "The app finds, connects to and holds a connection to FS-9f1b07, prints its live raw frames, and the four hardware questions are answered and recorded."
+covers = ["R1"]
+
+[[epic]]
+id = 2
+slug = "epic-drive-the-treadmill"
+title = "Drive the treadmill"
+description = "The owner starts, stops, pauses and changes speed and incline from the app; a speed set after RUNNING visibly changes the belt."
+covers = ["R2"]
+after = [{ epic = 1, needs = "real UUIDs, INFO/DATA frame layout, incline scale and device limits (OQ-1..OQ-4), for device-specific encoding and parsing only" }]
+
+[[epic]]
+id = 3
+slug = "epic-control-panel-and-session-log"
+title = "Control panel and session log"
+description = "A full workout runs from a desktop window with live telemetry and leaves a CSV session log behind."
+covers = ["R3"]
+after = [{ epic = 2, needs = "start/stop/pause/target commands, emergency stop and parsed telemetry" }]
