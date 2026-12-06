@@ -5,7 +5,7 @@ title: "The owner connects to the treadmill and sees its live frames"
 parent: epic-connect-to-the-treadmill
 covers: [R1, R2, R3, R4]
 after: []
-refined: false
+refined: true
 hitl: true
 risk: medium
 ---
@@ -73,4 +73,4 @@ From a fresh checkout the owner runs the app, picks `FS-9f1b07` from a scan, and
 
 ## Notes
 
-- Assumption: hardware facts live in `docs/hardware/fs-9f1b07.md`, which Epic 2 reads.
+- Decision: 2026-12-01 — hardware facts live in `docs/hardware/fs-9f1b07.md` (captures in `docs/hardware/captures/`), which Epic 2 reads.

@@ -1,0 +1,10 @@
+# Copy to config.toml (gitignored) to use.
+#
+# The app picks the treadmill's write and notify characteristics itself when
+# exactly one of each known UUID is present. When it finds none or several,
+# it uses these instead. Run `treadmill listen` once to see the UUIDs your
+# unit exposes in the GATT layout it prints.
+
+[ble]
+# write_uuid = "0000ffe1-0000-1000-8000-00805f9b34fb"
+# notify_uuid = "0000ffe4-0000-1000-8000-00805f9b34fb"
