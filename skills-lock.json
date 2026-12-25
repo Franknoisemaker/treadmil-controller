@@ -120,6 +120,24 @@
       "skillPath": "skills/core-tools/bmad-ingest/SKILL.md",
       "computedHash": "debca36bc9f8b8bed69f036a0b569a7e3b0a2a0029b6ec108a70f69b1076be33"
     },
+    "bmad-loop-resolve": {
+      "source": "bmad-code-org/bmad-loop",
+      "sourceType": "github",
+      "skillPath": "skills/bmad-loop-resolve/SKILL.md",
+      "computedHash": "e29c7dc85f383d433d0b2f44920f9ff1ccf84992c157e2b58eb4adbabc224846"
+    },
+    "bmad-loop-setup": {
+      "source": "bmad-code-org/bmad-loop",
+      "sourceType": "github",
+      "skillPath": "skills/bmad-loop-setup/SKILL.md",
+      "computedHash": "a7770c10f90c3efb570f758b76f44634416c105ab85efa3459f629526fa657cd"
+    },
+    "bmad-loop-sweep": {
+      "source": "bmad-code-org/bmad-loop",
+      "sourceType": "github",
+      "skillPath": "skills/bmad-loop-sweep/SKILL.md",
+      "computedHash": "a84a067e794084bbebc183b6ad1f56ac2f947abcbee0d597773c46539d19f32d"
+    },
     "bmad-party-mode": {
       "source": "bmad-code-org/BMAD-METHOD",
       "commit": "6f79ae327c59d65be3ee502c0fd0fd625caa7978",
@@ -168,6 +186,12 @@
       "sourceType": "github",
       "skillPath": "skills/method/bmad-walkthrough/SKILL.md",
       "computedHash": "091c5c06b5dea6a3a62bc618a14b06055a5eb16ff0bbd02fefa7f90e63abdd2e"
+    },
+    "bmod-bmad-loop": {
+      "source": "bmad-code-org/bmad-loop",
+      "sourceType": "github",
+      "skillPath": "skills/bmod-bmad-loop/SKILL.md",
+      "computedHash": "6e9d03d205ac4522f34c510dfe43531a3d0b83c7647682f21d89376bd6ceab98"
     },
     "bmod-core-tools": {
       "source": "bmad-code-org/BMAD-METHOD",
