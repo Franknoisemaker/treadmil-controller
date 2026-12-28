@@ -5,7 +5,7 @@ title: "The owner rehearses the belt test on a simulated treadmill"
 parent: epic-drive-the-treadmill
 covers: [R1, R2, R3, R4]
 after: ['1.1']
-refined: false
+refined: true
 hitl: false
 risk: high
 ---
@@ -97,6 +97,6 @@ One terminal command runs the whole belt test: take control, start, set a speed,
 
 ## Notes
 
-- Assumption: a requested speed below 1.0 km/h is refused, not raised to 1.0.
-- Assumption: the test holds its speed for 20 seconds by default, and the owner can choose the speed and the time.
+- Decision: 2026-12-27 — a requested speed below 1.0 km/h is refused, not raised to 1.0.
+- Decision: 2026-12-27 — the test holds its speed for 20 seconds by default, and the owner can choose the speed and the time.
 - High risk: a wrong byte or a late Stop would first show on a moving belt. Extra check: the owner reads through one recorded rehearsal before 2.2.
