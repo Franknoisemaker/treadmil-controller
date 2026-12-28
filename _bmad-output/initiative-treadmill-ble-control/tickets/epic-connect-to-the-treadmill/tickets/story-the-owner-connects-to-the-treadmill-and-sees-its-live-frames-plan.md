@@ -84,6 +84,8 @@ context: []
 
 - 2026-12-27 follow-up after the owner's first real run. Changes: `LJJ-` prefix plus configurable `name_prefixes` (scan and listen gained `--config`), reading every readable value with a standard decoding for device-info text and the FTMS speed/incline ranges, and subscribing to every notify/indicate channel with frames tagged by channel. Reads and subscriptions use bleak handles, so duplicate UUIDs are safe. A failed read or subscribe is reported and listening continues. `docs/hardware/fs-9f1b07.md` now holds the real layout and channels. Tests: 76 passed. No reviewer subagent ran on this follow-up.
 
+- 2026-12-27 second hardware run (owner, from the project folder): every readable value read, and live frames arrived on `2acd` (FTMS treadmill data, about 1 Hz while idle), on `2ad3`, and on the vendor channels `fec8`/`ffb1`. `fff1` stayed silent. All eight story requirements have now been seen on the real treadmill. Recorded in `docs/hardware/fs-9f1b07.md` and `docs/hardware/captures/2026-12-27-idle-listen.txt`. These findings call for a replan of ticket 1.2 and Epic 2: FTMS reports speed 1–10 km/h, no incline, and supports setting a target speed.
+
 ## Plan Change Log
 
 ## Review Triage Log
