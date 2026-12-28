@@ -1,0 +1,49 @@
+# Stories of epic-drive-the-treadmill, in build order.
+
+[[entry]]
+id = 1
+type = "story"
+title = "The owner rehearses the belt test on a simulated treadmill"
+description = "One terminal command takes control, starts, sets a low speed and stops, recording everything, with the speed cap and Stop in place. It runs against a simulated treadmill, so nothing moves."
+verify = "With no treadmill present, pytest and a rehearsal run show the FTMS bytes sent, no speed above the cap written, Stop overtaking queued commands within 500 ms, and the idle capture read correctly."
+covers = ["R1", "R2", "R3", "R4"]
+after = ["1.1"]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "spike"
+title = "Does the belt obey FTMS commands, and do its signals match?"
+description = "The owner stands beside the belt and runs the rehearsed test on the real treadmill, with the power plug within reach. The recording shows whether control works, how each state is signalled and what a dropped link does, and 2.3 and 2.4 are built from it."
+verify = "The hardware record states, with captured frames, whether start, target speed and stop were obeyed, whether a countdown drops speed commands, and what the belt does when Bluetooth drops."
+covers = ["R5"]
+after = [1]
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "The owner controls a whole run from the terminal"
+description = "The owner starts, changes speed, pauses, resumes and stops from the terminal while live speed, distance and time show, and speed changes wait until the belt is running if the belt test showed they must."
+verify = "pytest replays the belt-test recording through a full run: each state is named correctly, speed changes land within 0.1 km/h, and command and stop times are recorded."
+covers = ["R1", "R3", "R4", "R6", "R8"]
+after = [2]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "The owner reconnects after the link drops"
+description = "When Bluetooth drops, the app says so promptly, cancels anything queued, and the owner reconnects without restarting it."
+verify = "pytest drops the simulated link mid-run: the app reports it, sends nothing stale after reconnecting, and records the disconnect."
+covers = ["R7", "R8"]
+after = [3]
+hitl = false
+risk = "medium"
+refine = true

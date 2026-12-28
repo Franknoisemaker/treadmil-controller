@@ -3,7 +3,7 @@ title: 'The owner connects to the treadmill and sees its live frames'
 type: feature
 ticket: '1'
 created: '2026-12-01'
-status: built
+status: done
 baseline_revision: '065a682d93e2a9a128469e09be2aa2d1b1860483'
 route: full
 route_source: auto

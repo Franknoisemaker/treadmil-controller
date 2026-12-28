@@ -5,9 +5,13 @@ parent: initiative-treadmill-ble-control
 covers: [R2]
 sources:
   - _bmad-output/initiative-treadmill-ble-control/initiative-treadmill-ble-control.md
-companions: []
+  - _bmad-output/initiative-treadmill-ble-control/prd-treadmill-ble-control/prd-treadmill-ble-control.md
+  - docs/prd.md
+  - docs/hardware/fs-9f1b07.md
+companions:
+  - _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/ftms-bytes.md
 after: []
-refined: false
+refined: true
 risk: high
 ---
 
@@ -15,31 +19,60 @@ risk: high
 
 ## Description
 
-Start, stop, pause and change speed and incline from the app, with the start-speed gate, safety clamps and emergency stop, proven on the real belt. Merges the original PRD's protocol core and live control epics, because the protocol core cannot be seen working on its own. Hardware-independent parts (frame codec, checksum, gate) start in parallel with Epic 1; device-specific encoding and parsing wait for Epic 1's answers.
+Start, stop, pause and change speed from the terminal over FTMS, with the speed cap and emergency stop, proven on the real belt. No app has yet been seen changing this belt's speed, so the epic opens with a rehearsal on a simulated treadmill and then a test on the real belt. Everything after that waits for the result.
 
 ## Outcome
 
-The owner sets a speed from the Mac after the belt reaches RUNNING and the belt changes, and stop always works at once.
+The owner sets a speed from the Mac and the running belt changes, and stop works at once while the app is connected.
+
+## Requirements
+
+- R1 (parent R2; UJ-1): The owner takes control, starts, pauses, resumes, stops and sets a speed from 1.0 to 10.0 km/h in 0.1 steps over FTMS, and sees whether the treadmill accepted each command.
+- R2 (parent R2; INV-1): No speed above the cap is ever written, whatever the caller asked for. The cap is 10.0 km/h or the owner's lower setting.
+- R3 (parent R2; INV-2, OKR-2): Stop works from any state while connected, goes ahead of the start-speed gate and anything queued, and is written within 500 ms.
+- R4 (parent R2; OQ-2): The owner sees live speed, distance, elapsed time and a named treadmill state, read from the FTMS signals.
+- R5 (parent R2; OQ-2, OQ-5, OQ-6): The hardware record says, with captured frames, whether the belt obeys start, target speed and stop, which signals mark each state, whether a countdown drops speed commands, and what the belt does when Bluetooth drops.
+- R6 (parent R2; docs/prd.md Story 2.4): A speed asked for before the belt is running is held and sent once it runs, and cancelled by a stop or pause. If the belt test shows this is not needed, it is left out.
+- R7 (parent R2; UJ-3): A dropped connection is detected and reported at once, and the owner reconnects without restarting the app.
+- R8 (parent R2; OKR-1, OKR-2, OKR-3): Commands, reported speeds, stop times and disconnects are recorded with timestamps, ready for Epic 3 to write to the session log.
+
+## Constraints
+
+- C1 (parent C1): Every write to the treadmill goes through one point, and the speed cap is enforced there.
+- C2 (parent C4): The protocol comes from the FTMS specification and documented facts; no QDomyos-Zwift code is copied.
+- C3 (docs/prd.md NFR6): The code that builds commands and reads frames has no Bluetooth dependency, so it is tested without hardware.
+- C4 (owner, 2026-12-27): Automated builds and tests never connect to the real treadmill. Only the owner, present at the treadmill, runs anything that can move the belt.
+- C5 (owner, 2026-12-27): The belt test runs with the owner beside the belt, never on it, and the power plug within arm's reach. The plug is tried once first, with the belt started from the FitShow app. The owner also checks the rows of ftms-bytes.md not seen on the device against the official specification. Speed stays at 1.0 km/h until Stop from this app has worked once.
 
 ## Done when
 
-- A speed set after RUNNING visibly changes the real belt, and reported speed is within 0.1 of target.
-- Emergency stop writes the Stop frame in under 500 ms from any state, ahead of the gate and any queued command.
-- No speed or incline above the configured limits ever reaches the wire, proven by tests at the single write point.
-- A dropped connection is detected and reported, and the owner reconnects without restarting the app.
+- On the real belt, with the owner watching, a speed set from the app visibly changes the running belt and the reported speed is within 0.1 km/h of the target.
+- On the real belt, Stop is written in under 500 ms from any state, ahead of the gate and any queued command.
+- Tests at the single write point prove that no speed above the cap reaches the treadmill.
+- A dropped connection is reported, and the owner reconnects without restarting the app.
 
 ## Boundaries
 
-- Belongs to Epic 1: scan, connect, channel discovery and the hardware answers.
+- Belongs to Epic 1: scan, connect, channel discovery and the reported limits.
 - Belongs to Epic 3: the desktop window and the CSV session log.
-- Out: auto-reconnect (later).
+- Out: incline, FitShow commands, auto-reconnect (later).
+- If the belt ignores FTMS commands, stop and bring the control path back to the owner. Do not switch to FitShow commands.
 
 ## References
 
-- parent — _bmad-output/initiative-treadmill-ble-control/initiative-treadmill-ble-control.md, Requirements R2, Constraints C1–C4
-- prd — _bmad-output/initiative-treadmill-ble-control/prd-treadmill-ble-control/prd-treadmill-ble-control.md, Epic map E02 (saved items), Deferred decisions and risks
-- prd — docs/prd.md, Stories 2.1–2.4 and 3.1–3.3, Appendix A
+- parent — _bmad-output/initiative-treadmill-ble-control/initiative-treadmill-ble-control.md, Requirements R2, Constraints C1, C2, C4
+- prd — _bmad-output/initiative-treadmill-ble-control/prd-treadmill-ble-control/prd-treadmill-ble-control.md, Epic map E02, Deferred decisions and risks
+- companion — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/ftms-bytes.md
+- hardware — docs/hardware/fs-9f1b07.md, Limits and features, Sample raw frames
+- prd — docs/prd.md, Stories 2.4 and 3.1–3.3 (FitShow byte details there no longer apply)
 
 ## Notes
 
-- Waits on epic-connect-to-the-treadmill because: device-specific encoding and parsing need the real UUIDs, frame layout, incline scale and limits.
+- Open question: can the owner reach the power plug while running on the belt, or is another physical stop needed? The owner settles this before the first workout; no ticket waits for it.
+- Decision: 2026-12-27 — replanned around FTMS without incline after story 1.1's hardware findings.
+- Decision: 2026-12-27 — the rehearsal (2.1) comes before the belt test (2.2), because the test needs the speed cap and Stop in place. 2.3 and 2.4 wait for the test's recording.
+- Decision: 2026-12-27 — 2.4 follows 2.3 because both change the same connection and command code.
+- Decision: 2026-12-27 — 2.2 to 2.4 stay as outlines until the belt test, which will shape them.
+- Decision: 2026-12-27 — the physical stop is the power plug (OQ-6, first part).
+- Decision: 2026-12-27 — no epic PRD; the parent PRD settles this epic at personal stakes.
+- Waits on epic-connect-to-the-treadmill because: it needs the connection and the recorded channels and limits.

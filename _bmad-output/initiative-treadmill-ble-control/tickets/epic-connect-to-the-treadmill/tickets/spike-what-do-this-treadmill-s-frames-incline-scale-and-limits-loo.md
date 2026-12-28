@@ -48,3 +48,4 @@ Appendix A gives reference values from many FitShow units, not this one. Epic 2'
 - High risk: a wrong unit or scale would make Epic 2's speed clamp unsafe. Extra check: one value per answer is re-read on a second day.
 - Answers feed epic-drive-the-treadmill (parser, target encoder, clamp).
 - 2026-12-27 from story 1: no console exists, and the unit speaks standard FTMS (1826): speed 1-10 km/h, no incline, target speed settable via 2ad9, treadmill data on 2acd at 1 Hz. fff1 (FitShow) is silent. See docs/hardware/fs-9f1b07.md. Approach (console session) is not possible; replan before starting.
+- Dropped: 2026-12-27 — the console session is impossible (no console); limits and lack of incline are recorded in docs/hardware/fs-9f1b07.md, and the frame check moves to Epic 2's belt test (2.2).
