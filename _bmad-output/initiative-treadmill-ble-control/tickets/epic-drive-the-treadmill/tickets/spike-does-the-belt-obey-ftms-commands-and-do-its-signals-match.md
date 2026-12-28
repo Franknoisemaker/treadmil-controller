@@ -68,3 +68,4 @@ Time box: two sittings. A question still open after that is recorded as open, wi
 - Decision: 2026-12-28 — a longer rehearsal (2.5) comes first, because the short belt test cannot do step 6.
 - High risk: this is the first time an app moves this belt. Extra check: the Stop run is repeated once and must give the same result before step 6.
 - From 2.1: Stop counts as confirmed at the first report of speed 0 after it is accepted. During a countdown that could be too early; step 4 checks it.
+- From 2.5: the longer test is 'belt-test --real --long'. If it ends at the pause with 'reports, without being asked: stopped', this treadmill signals a pause as a stop (2ada 02 01 or 03): record that as its pause signal; the app must then learn it before resume can be tested.

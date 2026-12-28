@@ -57,9 +57,36 @@ class StopResult:
 class _Exchange:
     """One command and the answer it is waiting for, across all its tries."""
 
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, name: str | None = None) -> None:
         self.data = data
+        self.writes = 0
+        # Answers that came while this one was waiting, but may belong to an
+        # earlier command with the same code. Each allows one more try.
+        self.absorbed = 0
+        self._name = name
+        self.expect_answer()
+
+    def expect_answer(self) -> None:
         self.answer: asyncio.Future[ftms.Answer] = asyncio.get_running_loop().create_future()
+
+    @property
+    def name(self) -> str | None:
+        return self._name or ftms.command_name(self.data)
+
+    @property
+    def may_try(self) -> bool:
+        return self.writes < MAX_TRIES + self.absorbed
+
+    @property
+    def tries(self) -> str:
+        return f"{self.writes} {'try' if self.writes == 1 else 'tries'}"
+
+    @property
+    def doubt(self) -> str:
+        """What to add to a failure when an answer came that may have been its own."""
+        if not self.absorbed:
+            return ""
+        return "; an answer came that may have belonged to this command or to an earlier one"
 
 
 class Controller:
@@ -131,12 +158,16 @@ class Controller:
     async def pause(self) -> None:
         await self.send(ftms.PAUSE)
 
+    async def resume(self) -> None:
+        await self.send(ftms.START, "resume")  # the same bytes as start
+
     async def set_speed(self, kmh: float) -> None:
         await self.send(ftms.target_speed(ftms.speed_units(kmh)))
 
-    async def send(self, data: bytes) -> None:
+    async def send(self, data: bytes, name: str | None = None) -> None:
         """Queue one command and wait until the treadmill accepts it.
 
+        `name` is what to call it, where the bytes alone do not say.
         Raises CommandFailed when it does not (which also ends the run), and
         RunEnded when Stop or a lost connection got there first.
         """
@@ -145,8 +176,8 @@ class Controller:
             self.request_stop()
             await self._wait_for_stop()
             return
-        self._check_running()
-        task = asyncio.create_task(self._send(data))
+        self.check_running()
+        task = asyncio.create_task(self._send(data, name))
         self._sends.add(task)
         task.add_done_callback(self._sends.discard)
         try:
@@ -157,22 +188,28 @@ class Controller:
             raise RunEnded(self.end_reason)
         task.result()
 
-    def _check_running(self) -> None:
+    def check_running(self) -> None:
+        """Raise RunEnded once the run has ended."""
         if self._ended.is_set():
             raise RunEnded(self.end_reason)
 
-    async def _send(self, data: bytes) -> None:
+    async def _send(self, data: bytes, name: str | None) -> None:
         async with self._lock:
-            exchange = _Exchange(data)
-            for n in range(MAX_TRIES):
-                if n:
+            exchange = _Exchange(data, name)
+            while exchange.may_try:
+                if exchange.writes:
                     await asyncio.sleep(self._retry_delay)
+                absorbed = exchange.absorbed
                 try:
                     answer = await self._try(exchange, self._write_timeout, self._answer_timeout)
                 except _WriteFailed as e:
-                    problem = f"could not be written ({MAX_TRIES} tries): {e}"
+                    problem = f"could not be written ({exchange.tries}): {e}"
                     continue
                 if answer is None:
+                    if exchange.absorbed > absorbed:
+                        # An answer did come, but it may have been an earlier
+                        # command's. Sending again settles it.
+                        continue
                     problem = f"was not answered within {self._answer_timeout:g} s"
                 elif not answer.accepted:
                     problem = f"was refused: {answer.meaning}"
@@ -182,7 +219,7 @@ class Controller:
                         await asyncio.wait({self._writing}, timeout=self._unwind_timeout)
                     return
                 break
-            reason = f"the command '{ftms.command_name(exchange.data)}' {problem}"
+            reason = f"the command '{exchange.name}' {problem}{exchange.doubt}"
             self._end(reason)
             if self.start_attempted:
                 self._begin_stop(time.monotonic())
@@ -191,10 +228,14 @@ class Controller:
     async def _try(
         self, exchange: _Exchange, write_timeout: float, answer_timeout: float, stopping: bool = False
     ) -> ftms.Answer | None:
-        """Write once and wait for the answer; None when none came."""
+        """Write once and wait for the answer; None when none came.
+
+        Does not write when an earlier try has been answered in the meantime.
+        """
         await self._unwind_write()
-        # Armed before writing: the answer may arrive before the write returns.
-        answer = exchange.answer = asyncio.get_running_loop().create_future()
+        answer = exchange.answer
+        if answer.done():
+            return answer.result()
         writing = self._writing = asyncio.create_task(self._write(exchange, stopping))
         writing.add_done_callback(lambda t: t.cancelled() or t.exception())  # never "not retrieved"
         await asyncio.wait({writing, answer}, timeout=write_timeout, return_when=asyncio.FIRST_COMPLETED)
@@ -228,21 +269,22 @@ class Controller:
                 exchange.data = ftms.target_speed(self._cap)
                 self._say(f"Speed lowered from {units / 100:g} to the cap, {self._cap / 100:g} km/h.")
         if not stopping:
-            self._check_running()
+            self.check_running()
         self.command_attempted = True
         if exchange.data == ftms.START:
             self.start_attempted = True
         extra = {}
         if stopping:
             extra["since_stop_ms"] = round((time.monotonic() - self._stop_asked_at) * 1000, 1)
+        exchange.writes += 1
         self._unanswered.append(exchange)
         self._record("command", ftms.CONTROL, exchange.data, **extra)
-        self._say(f"-> {ftms.command_name(exchange.data)}  ({exchange.data.hex(' ')})")
+        self._say(f"-> {exchange.name}  ({exchange.data.hex(' ')})")
         try:
             await self._link.write(exchange.data)
         except Exception as e:
-            if exchange in self._unanswered:  # it never left, so no answer is due
-                self._unanswered.remove(exchange)
+            # Stays in `_unanswered`: bleak on macOS can raise an earlier write's
+            # error here, so this one may have arrived and be answered.
             raise _WriteFailed(f"{type(e).__name__}: {e}") from e
 
     async def _unwind_write(self) -> None:
@@ -288,14 +330,22 @@ class Controller:
             return
         # Oldest first, so a late answer to Pause is not taken for Stop's: both
         # commands have code 08.
-        exchange = next((e for e in self._unanswered if e.data[0] == answer.code), None)
-        if exchange is None:
+        same_code = [e for e in self._unanswered if e.data[0] == answer.code]
+        if not same_code:
             self._say(f"<- answer to a command that was not waiting for one: {raw}")
             return
+        exchange, newest = same_code[0], same_code[-1]
         self._unanswered.remove(exchange)
-        name = ftms.command_name(exchange.data)
-        late = exchange.answer.done() or (self._ended.is_set() and exchange.data != ftms.STOP)
-        self._say(f"<- {name}: {answer.meaning}  ({raw}){' (late)' if late else ''}")
+        note = ""
+        if newest is not exchange and not newest.answer.done():
+            # The older write may never have reached the treadmill; then this is
+            # the newer command's answer. It must not count as that, but the
+            # newer command may be sent again to find out.
+            newest.absorbed += 1
+            note = f" (late, or the answer to '{newest.name}': cannot tell)"
+        elif exchange.answer.done() or (self._ended.is_set() and exchange.data != ftms.STOP):
+            note = " (late)"
+        self._say(f"<- {exchange.name}: {answer.meaning}  ({raw}){note}")
         if not exchange.answer.done():
             exchange.answer.set_result(answer)
 
@@ -358,8 +408,8 @@ class Controller:
     async def _stop(self) -> StopResult:
         try:
             exchange = _Exchange(ftms.STOP)
-            for n in range(MAX_TRIES):
-                if n:
+            while exchange.may_try:
+                if exchange.writes:
                     await asyncio.sleep(self._retry_delay)
                 try:
                     answer = await self._try(
@@ -372,9 +422,10 @@ class Controller:
                     problem = "Stop was not answered"
                 elif not answer.accepted:
                     problem = f"Stop was refused: {answer.meaning}"
+                    exchange.expect_answer()  # this one has been read; the next try needs its own
                 else:
                     return await self._wait_for_standstill()
-            return StopResult(False, f"{problem} ({MAX_TRIES} tries)")
+            return StopResult(False, f"{problem} ({exchange.tries}){exchange.doubt}")
         except Exception as e:  # whatever it was, the belt may still be moving
             return StopResult(False, f"Stop failed: {type(e).__name__}: {e}")
 
@@ -413,7 +464,7 @@ class Controller:
         ended = asyncio.create_task(self._ended.wait())
         try:
             await asyncio.wait({task, ended}, return_when=asyncio.FIRST_COMPLETED)
-            self._check_running()
+            self.check_running()
             return task.result()
         finally:
             ended.cancel()

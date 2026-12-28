@@ -48,6 +48,7 @@ UUIDs there.
 ```sh
 uv run treadmill belt-test                      # rehearse on a simulated treadmill
 uv run treadmill belt-test --speed 2.5 --hold 5 # another speed (0.1 steps) and time
+uv run treadmill belt-test --long               # the longer test, about 75 s
 ```
 
 It takes control, starts, sets the speed (1.0 km/h), holds it (20 s) and stops,
@@ -67,9 +68,49 @@ channel and raw bytes. The first line says whether the run was simulated, and
 Stop's line holds the milliseconds from the moment Stop was asked for, by you or by the
 app itself, to the write.
 
-`--real` runs the same test on the real treadmill and **moves the belt**. Pick the
-device with `--name` or `--index`, or at the prompt. The app shows the safety
-conditions and connects only after you type the exact confirmation text.
+### The longer test
+
+`--long` runs a fixed sequence, so it takes no `--speed` or `--hold`. Steps 3 to 7 are
+each held for 15 seconds:
+
+1. take control
+2. start
+3. ask for 2.0 km/h right after start
+4. ask for 2.0 km/h again
+5. ask for 1.5 km/h
+6. pause
+7. resume
+8. stop
+
+Asking for 2.0 twice shows what the treadmill does with a speed sent right after start.
+`--simulate` picks a simulated treadmill that behaves differently, to rehearse that:
+
+| Option | Last speed in step 3 | Last speed in step 4 |
+|---|---|---|
+| none: applies speeds at once | 2.0 | 2.0 |
+| `--simulate countdown`: accepts but drops speeds during a 5 s start countdown | 1.0 | 2.0 |
+| `--simulate ignores-speed`: accepts speeds but never applies them | 1.0 | 1.0 |
+
+With `--simulate`, the recording's first line names the choice, as `"simulate": "countdown"`.
+
+In the recording, a line with `"kind": "step"` marks where each step begins, and every
+command has a `step` too. A Stop sent early carries the step it interrupted. The speed is
+bytes 3 and 4 of each `2acd` notification, low byte first, in 0.01 km/h: `c8 00` is 2.0.
+
+The treadmill's answers do not say which of two similar commands they belong to. When the
+app cannot tell, it says so and sends the later command again, so a command can appear
+twice within a step.
+
+If the treadmill reports a pause after start, in any step but 6, somebody paused it at the
+treadmill. The test then ends with Stop at once, so it does not start the belt again. The
+app cannot notice a pause that the treadmill does not report, or tell a pause by hand in
+step 6 from its own: step 7 then starts the belt again.
+
+### On the real treadmill
+
+`--real` runs the same test, short or longer, on the real treadmill and **moves the
+belt**. Pick the device with `--name` or `--index`, or at the prompt. The app shows the
+safety conditions and connects only after you type the exact confirmation text.
 
 ## Hardware notes
 

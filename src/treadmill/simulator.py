@@ -39,12 +39,15 @@ class SimulatedTreadmill:
         missing: Collection[str] = (),  # channels, or "1826" for the whole service
         ignores_stop: bool = False,  # accepts Stop, but the belt keeps running
         goes_quiet_on_stop: bool = False,  # accepts Stop, then sends no more data
+        countdown: int = 0,  # ticks from start or resume until the belt runs; drops speeds meanwhile
+        ignores_speed: bool = False,  # accepts speeds, but never applies them
     ) -> None:
         self.tick, self.latency = tick, latency
         self.refuse, self.silent, self.delays = dict(refuse), set(silent), dict(delays)
         self.write_errors, self.hangs = dict(write_errors), dict(hangs)
         self.drop_on = drop_on
         self.ignores_stop, self.goes_quiet_on_stop = ignores_stop, goes_quiet_on_stop
+        self.countdown, self.ignores_speed = countdown, ignores_speed
         self.services = (
             []
             if ftms.SERVICE in missing
@@ -58,6 +61,7 @@ class SimulatedTreadmill:
         self.writes: list[bytes] = []  # every write attempted, failed ones too
         self.connected = False
         self.controlled = self.running = self.quiet = False
+        self.counting = 0  # ticks left of a countdown under way
         self.speed = self.target = 0  # 0.01 km/h
         self.elapsed = 0
         self.distance = 0.0
@@ -117,16 +121,20 @@ class SimulatedTreadmill:
         if not self.controlled:
             return 0x05
         if data == ftms.START:
-            self.running = True
             self.target = self.target or ftms.MIN_UNITS
-            self._announce(b"\x04", b"\x00\x0d")
+            if self.countdown and not self.running:
+                if not self.counting:
+                    self.counting = self.countdown
+                    self._announce(None, b"\x00\x0e")
+            else:
+                self._run_belt()
         elif data == ftms.STOP:
             self.quiet = self.goes_quiet_on_stop
             if not self.ignores_stop:
-                self.running, self.target = False, 0
+                self.running, self.counting, self.target = False, 0, 0
                 self._announce(b"\x02\x01", b"\x00\x01")
         elif data == ftms.PAUSE:
-            self.running = False
+            self.running, self.counting = False, 0
             self._announce(b"\x02\x02")
         else:
             units = ftms.target_units(data)
@@ -134,15 +142,21 @@ class SimulatedTreadmill:
                 return 0x02
             if not ftms.MIN_UNITS <= units <= ftms.MAX_KMH * 100:
                 return 0x03
-            if not self.running:
+            if not self.running and not self.counting:
                 return 0x04
-            self.target = units
-            self._announce(b"\x05" + data[1:])
+            if self.running and not self.ignores_speed:
+                self.target = units
+                self._announce(b"\x05" + data[1:])
         return ftms.SUCCESS
 
-    def _announce(self, machine: bytes, training: bytes | None = None) -> None:
+    def _run_belt(self) -> None:
+        self.running = True
+        self._announce(b"\x04", b"\x00\x0d")
+
+    def _announce(self, machine: bytes | None, training: bytes | None = None) -> None:
         loop = asyncio.get_running_loop()
-        loop.call_later(self.latency, self.send, ftms.MACHINE_STATUS, machine)
+        if machine:
+            loop.call_later(self.latency, self.send, ftms.MACHINE_STATUS, machine)
         if training:
             loop.call_later(self.latency, self.send, ftms.TRAINING_STATUS, training)
 
@@ -157,6 +171,10 @@ class SimulatedTreadmill:
                 self.distance += self.speed / 360
             if not self.quiet:
                 self.send(ftms.DATA, self.data_frame())
+            if self.counting:
+                self.counting -= 1
+                if not self.counting:
+                    self._run_belt()
 
     def data_frame(self) -> bytes:
         return (

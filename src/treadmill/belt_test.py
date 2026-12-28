@@ -1,6 +1,7 @@
 """The belt test: take control, start, set a speed, hold it, stop.
 
-One flow for the simulated and the real treadmill; only the `Link` differs.
+The longer test asks for several speeds, then pauses and resumes. One flow for
+the simulated and the real treadmill; only the `Link` differs.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from treadmill.recording import BackgroundWriter, Recorder, RecordingError
 PULL_THE_PLUG = "PULL THE POWER PLUG NOW. The app cannot confirm that the belt has stopped."
 NEVER_STARTED = "This app never started the belt. If it is moving anyway, pull the power plug."
 CLOSE_TIMEOUT = 5.0
+LONG_SPEED, LONG_SLOWER_SPEED = 2.0, 1.5  # km/h
+LONG_HOLD = 15.0  # seconds; a start countdown should be over by then
 # Ctrl-C, a kill, a closing terminal, Ctrl-Z and Ctrl-\: none may leave the belt running.
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP, signal.SIGQUIT)
 
@@ -84,6 +87,65 @@ async def _close(link: Link, say: Callable[[str], None]) -> None:
         say(f"Disconnecting failed: {type(e).__name__}: {e}")
 
 
+class _Steps:
+    """Announces the longer test's steps and marks each command with its step."""
+
+    TOTAL = 8
+    OWN_PAUSE = 6  # the step in which the app itself pauses
+
+    def __init__(self, controller_record: Callable[..., None], say: Callable[[str], None]) -> None:
+        self._record, self._say = controller_record, say
+        self._number = 0
+        self._current = ""
+        self.on_pause: Callable[[], None] = lambda: None  # somebody paused at the treadmill
+
+    def begin(self, title: str) -> None:
+        self._number += 1
+        self._current = f"{self._number}: {title}"
+        self._say(f"Step {self._number} of {self.TOTAL}: {title}")
+        self._record("step", step=self._current)
+
+    def record(self, kind: str, *args: object, **extra: object) -> None:
+        if kind == "command":
+            extra["step"] = self._current
+        elif kind == "notification" and args == (ftms.MACHINE_STATUS, b"\x02\x02"):
+            if self._number != self.OWN_PAUSE:
+                self.on_pause()  # first, so that a failing recording cannot prevent it
+        self._record(kind, *args, **extra)
+
+
+async def _hold(controller: Controller, hold: float, say: Callable[[str], None]) -> None:
+    say(f"Holding for {hold:g} s; press Ctrl-C to stop.")
+    await controller.unless_ended(asyncio.sleep(hold))
+
+
+async def _short_test(controller: Controller, speed: float, hold: float, say: Callable[[str], None]) -> None:
+    await controller.take_control()
+    await controller.start()
+    await controller.set_speed(speed)
+    await _hold(controller, hold, say)
+
+
+async def _long_test(controller: Controller, steps: _Steps, hold: float, say: Callable[[str], None]) -> None:
+    """Everything up to Stop, whose step has begun when this returns."""
+    fast, slower = LONG_SPEED, LONG_SLOWER_SPEED
+    for title, command, held in (
+        ("take control", controller.take_control, False),
+        ("start", controller.start, False),
+        (f"ask for {fast} km/h right after start", lambda: controller.set_speed(fast), True),
+        (f"ask for {fast} km/h again", lambda: controller.set_speed(fast), True),
+        (f"ask for {slower} km/h", lambda: controller.set_speed(slower), True),
+        ("pause", controller.pause, True),
+        ("resume", controller.resume, True),
+    ):
+        controller.check_running()
+        steps.begin(title)
+        await command()
+        if held:
+            await _hold(controller, hold, say)
+    steps.begin("stop")
+
+
 async def run_test(
     link: Link,
     *,
@@ -92,20 +154,33 @@ async def run_test(
     cap: float,
     record: Callable[..., None],
     say: Callable[[str], None],
+    long: bool = False,
     **timeouts: float,
 ) -> int:
-    """Run the whole test and return the exit code. Every way out passes `finish`."""
-    controller = Controller(link, cap, record=record, say=say, **timeouts)
+    """Run the whole test and return the exit code. Every way out passes `finish`.
+
+    The longer test has its own speeds, so it does not use `speed`.
+    """
+    steps = _Steps(record, say)
+    controller = Controller(link, cap, record=steps.record if long else record, say=say, **timeouts)
+
+    def paused_by_hand() -> None:
+        # Before start it may only be the treadmill's resting state. After it, Stop
+        # at once, not before the next step: a start or resume that is sent again
+        # within its step would start the belt that somebody just paused.
+        if controller.start_attempted:
+            controller.request_stop(reason=f"the treadmill reports, without being asked: {ftms.PAUSED}")
+
+    steps.on_pause = paused_by_hand
     problem: str | None = "the app failed"
     code = 1
     with _stop_on_signals(controller):
         try:
             await controller.unless_ended(_prepare(link, controller, say))
-            await controller.take_control()
-            await controller.start()
-            await controller.set_speed(speed)
-            say(f"Holding for {hold:g} s; press Ctrl-C to stop.")
-            await controller.unless_ended(asyncio.sleep(hold))
+            if long:
+                await _long_test(controller, steps, hold, say)
+            else:
+                await _short_test(controller, speed, hold, say)
             controller.request_stop(reason="the test is complete")
             problem = None
         except (RunEnded, CannotTest) as e:
@@ -159,10 +234,26 @@ def _print(text: str) -> None:
         print(text, file=sys.stderr, flush=True)
 
 
-def run(link: Link, *, speed: float, hold: float, cap: float, recordings: Path, **timeouts: float) -> int:
-    """Run the test with its recording and output; returns the exit code."""
+def run(
+    link: Link,
+    *,
+    speed: float,
+    hold: float,
+    cap: float,
+    recordings: Path,
+    long: bool = False,
+    simulate: str | None = None,
+    **timeouts: float,
+) -> int:
+    """Run the test with its recording and output; returns the exit code.
+
+    `simulate` names the simulated treadmill's behaviour, when one was picked.
+    """
+    about: dict[str, object] = {"test": "long"} if long else {"speed_kmh": speed}
+    if simulate:
+        about["simulate"] = simulate
     try:
-        recorder = Recorder(recordings, link.simulated, speed_kmh=speed, hold_s=hold, cap_kmh=cap)
+        recorder = Recorder(recordings, link.simulated, **about, hold_s=hold, cap_kmh=cap)
     except RecordingError as e:
         print(e)
         return 1
@@ -170,15 +261,22 @@ def run(link: Link, *, speed: float, hold: float, cap: float, recordings: Path, 
     printer = BackgroundWriter(_print)
     say = printer.put
     if link.simulated:
-        say("SIMULATED treadmill: no Bluetooth, nothing will move.")
+        which = f" ({simulate})" if simulate else ""
+        say(f"SIMULATED treadmill{which}: no Bluetooth, nothing will move.")
     else:
         say("REAL treadmill: the belt will move.")
-    say(f"Speed {speed:g} km/h, cap {cap:g} km/h, hold {hold:g} s.")
+    if long:
+        highest = min(ftms.speed_units(LONG_SPEED), ftms.cap_units(cap)) / 100
+        say(f"Longer test: up to {highest:g} km/h, cap {cap:g} km/h, hold {hold:g} s after each change.")
+    else:
+        say(f"Speed {speed:g} km/h, cap {cap:g} km/h, hold {hold:g} s.")
     code = 1
 
     async def main() -> None:
         nonlocal code
-        code = await run_test(link, speed=speed, hold=hold, cap=cap, record=recorder.write, say=say, **timeouts)
+        code = await run_test(
+            link, speed=speed, hold=hold, cap=cap, record=recorder.write, say=say, long=long, **timeouts
+        )
 
     try:
         asyncio.run(main())

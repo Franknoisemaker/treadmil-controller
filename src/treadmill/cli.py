@@ -35,15 +35,29 @@ from treadmill.simulator import SimulatedTreadmill
 NOT_FOUND = "No matching device found."
 CLOSE_OTHER_APPS = "Close FitShow, Kinomap and any other app using the treadmill's Bluetooth first."
 CONFIRMATION = "the belt may move"
-SAFETY_CONDITIONS = f"""\
+_CONDITIONS = """\
 THIS WILL MOVE THE REAL BELT. Go on only if all of this is true:
   - You are standing beside the belt, not on it, and nobody else is on it.
-  - The power plug is within arm's reach. It is the only physical stop, and it
-    has not been tried on a moving belt yet.
+  - The power plug is within arm's reach. {plug}
   - You have compared the rows of ftms-bytes.md that were not seen on the device
     with the official FTMS specification.
-  - The speed is {ftms.MIN_KMH} km/h, unless Stop from this app has already worked once.
+  - {speed}
 Ctrl-C stops the belt at any time. If the belt does not stop, pull the plug."""
+SAFETY_CONDITIONS = _CONDITIONS.format(
+    plug="It is the only physical stop, and it\n    has not been tried on a moving belt yet.",
+    speed=f"The speed is {ftms.MIN_KMH} km/h, unless Stop from this app has already worked once.",
+)
+LONG_SAFETY_CONDITIONS = _CONDITIONS.format(
+    plug="It is the only physical stop.",
+    speed=f"Stop from this app has already worked on this belt at {ftms.MIN_KMH} km/h.",
+)
+DEFAULT_SPEED, DEFAULT_HOLD = 1.0, 20.0
+# What --simulate can make the simulated treadmill do, and how.
+SIMULATED = {
+    None: {},
+    "countdown": {"countdown": 5},
+    "ignores-speed": {"ignores_speed": True},
+}
 
 
 def format_frame(ts: datetime, data: bytes, channel: str | None = None) -> str:
@@ -192,18 +206,24 @@ def _at_a_terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def _confirm_real(speed: float, hold: float, cap: float, device: Device) -> bool:
+def _confirm_real(speed: float, hold: float, cap: float, device: Device, long: bool) -> bool:
     """Show the safety conditions (epic C5) and wait for the exact text."""
     print()
-    print(SAFETY_CONDITIONS)
+    print(LONG_SAFETY_CONDITIONS if long else SAFETY_CONDITIONS)
     cap_units = ftms.cap_units(cap)
     sent = min(ftms.speed_units(speed), cap_units) / 100
     print(f"Treadmill: {device.name or '(no name)'} ({device.address}).")
-    print(f"Speed {sent:g} km/h for {hold:g} s; the cap is {cap_units / 100:g} km/h.")
+    if long:
+        print(f"The highest speed this test asks for is {sent:g} km/h; the cap is {cap_units / 100:g} km/h.")
+        print(f"It changes speed, pauses and starts again by itself, every {hold:g} s.")
+        print("In the pause the belt stands still for a while and then starts again by itself,")
+        print("so stay off it until the test says it is complete.")
+    else:
+        print(f"Speed {sent:g} km/h for {hold:g} s; the cap is {cap_units / 100:g} km/h.")
     return input(f'Type "{CONFIRMATION}" to go on: ') == CONFIRMATION
 
 
-def _pick_real(args: argparse.Namespace, config: Config, cap: float) -> Device | None:
+def _pick_real(args: argparse.Namespace, config: Config, speed: float, hold: float, cap: float) -> Device | None:
     """The confirmed device, or None after saying why there is none."""
     if not _at_a_terminal():
         print("--real needs a person at an interactive terminal. Nothing was sent.")
@@ -217,7 +237,7 @@ def _pick_real(args: argparse.Namespace, config: Config, cap: float) -> Device |
         if device is None:
             print(NOT_FOUND)
             return None
-        if _confirm_real(args.speed, args.hold, cap, device):
+        if _confirm_real(speed, hold, cap, device, args.long):
             return device
     except (EOFError, KeyboardInterrupt):
         print()
@@ -229,9 +249,20 @@ def cmd_belt_test(args: argparse.Namespace) -> int:
     config = _load(args.config)
     if config is None:
         return 1
+    if args.long and (args.speed is not None or args.hold is not None):
+        print("--long has its own speeds and hold times, so it takes no --speed or --hold. Nothing was sent.")
+        return 1
+    if args.real and args.simulate is not None:
+        print("--simulate picks a simulated treadmill, so it cannot be used with --real. Nothing was sent.")
+        return 1
+    if args.long:
+        speed, hold = belt_test.LONG_SPEED, belt_test.LONG_HOLD
+    else:
+        speed = DEFAULT_SPEED if args.speed is None else args.speed
+        hold = DEFAULT_HOLD if args.hold is None else args.hold
     try:
-        ftms.speed_units(args.speed)
-        ftms.check_hold(args.hold)
+        ftms.speed_units(speed)
+        ftms.check_hold(hold)
         cap = load_speed_cap(args.config)
     except (ftms.LimitError, ConfigError) as e:
         print(f"{e}. Nothing was sent.")
@@ -240,13 +271,15 @@ def cmd_belt_test(args: argparse.Namespace) -> int:
         print("--name and --index pick a real treadmill, so they need --real. Nothing was sent.")
         return 1
     if args.real:
-        device = _pick_real(args, config, cap)
+        device = _pick_real(args, config, speed, hold, cap)
         if device is None:
             return 1
         link = BleakLink(device.address)
     else:
-        link = SimulatedTreadmill()
-    return belt_test.run(link, speed=args.speed, hold=args.hold, cap=cap, recordings=args.recordings)
+        link = SimulatedTreadmill(**SIMULATED[args.simulate])
+    return belt_test.run(
+        link, speed=speed, hold=hold, cap=cap, recordings=args.recordings, long=args.long, simulate=args.simulate
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -269,8 +302,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_listen.set_defaults(func=cmd_listen)
 
     p_belt = sub.add_parser("belt-test", help="start, set a speed, hold it and stop, on a simulated treadmill")
-    p_belt.add_argument("--speed", type=float, default=1.0, help="km/h, in steps of 0.1 (default 1.0)")
-    p_belt.add_argument("--hold", type=float, default=20.0, help="seconds to hold the speed (default 20)")
+    p_belt.add_argument("--speed", type=float, help="km/h, in steps of 0.1 (default 1.0)")
+    p_belt.add_argument("--hold", type=float, help="seconds to hold the speed (default 20)")
+    p_belt.add_argument(
+        "--long", action="store_true", help="the longer test: several speeds, pause and resume (about 75 s)"
+    )
+    p_belt.add_argument(
+        "--simulate",
+        choices=[name for name in SIMULATED if name],
+        help="a simulated treadmill that drops speeds during a start countdown, or ignores them",
+    )
     p_belt.add_argument("--recordings", type=Path, default=Path("recordings"), help="folder for the recording")
     p_belt.add_argument("--real", action="store_true", help="move the REAL belt, after a typed confirmation")
     pick = p_belt.add_mutually_exclusive_group()

@@ -106,3 +106,4 @@ The belt test follows a fixed script. Here the owner drives: start, change speed
 - Assumption: Stop ends the run. To go again, the owner starts a new run.
 - High risk: a late or lost Stop would happen with someone on the belt. Extra check: after the build, the owner makes one real run, beside the belt, before anyone walks on it.
 - From 2.1: a write that timed out can leave an entry that takes the answer to a later command with the same code (set speed; pause and stop). 2.5 settles it; criterion 7 keeps it settled when commands are retried.
+- From 2.5: after one lost write, every later command with the same code is answered in doubt, so it waits the full answer time (3 s) and is sent twice, until the run ends. Harmless in the belt test, but it would slow every speed change in a live run.
