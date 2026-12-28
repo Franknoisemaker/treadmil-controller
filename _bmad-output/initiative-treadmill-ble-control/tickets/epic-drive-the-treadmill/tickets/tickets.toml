@@ -23,6 +23,7 @@ after = [1]
 hitl = true
 risk = "high"
 refine = true
+notes = ["From 2.1: Stop counts as confirmed at the first report of speed 0 after it is accepted. If this treadmill has a start countdown, also press Ctrl-C right after start and watch whether the belt still begins to move."]
 
 [[entry]]
 id = 3
@@ -35,6 +36,7 @@ after = [2]
 hitl = false
 risk = "high"
 refine = true
+notes = ["From 2.1: answers carry only the command code, so a write that timed out can leave an entry in Controller._unanswered that takes the answer to a later command with the same code (set speed; Pause and Stop). Settle this before sending repeated speeds or Pause.", "From 2.1: nothing keeps the Mac awake. If it goes to sleep during a run, no command, including Stop, is sent until it wakes. Check whether macOS sleeps while the treadmill is connected, and keep it awake during a run if so."]
 
 [[entry]]
 id = 4

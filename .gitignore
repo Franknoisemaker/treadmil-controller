@@ -7,6 +7,8 @@ build/
 dist/
 # Local owner config (see config.example.toml)
 /config.toml
+# Belt test evidence
+/recordings/
 .bmad-loop/runs/
 .bmad-loop/cache/
 .bmad-loop/policy.toml

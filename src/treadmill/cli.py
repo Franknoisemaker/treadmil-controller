@@ -1,7 +1,9 @@
-"""Command line: `treadmill scan` and `treadmill listen`.
+"""Command line: `treadmill scan`, `treadmill listen` and `treadmill belt-test`.
 
-This story only listens: nothing here writes to a treadmill characteristic.
-Reading values and subscribing to notifications ask the device for nothing.
+`scan` and `listen` never write to a treadmill characteristic: reading values
+and subscribing to notifications ask the device for nothing. `belt-test` sends
+commands, to a simulated treadmill unless `--real` is given and confirmed; they
+all go through `control.Controller`.
 """
 
 from __future__ import annotations
@@ -13,22 +15,35 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from treadmill.config import DEFAULT_PATH, Config, ConfigError, load_config
+from treadmill import belt_test, ftms
+from treadmill.ble import BleakLink
+from treadmill.config import DEFAULT_PATH, Config, ConfigError, load_config, load_speed_cap
 from treadmill.devices import DEFAULT_PREFIXES, Device, format_device_list, is_treadmill_name, scan, select_device
 from treadmill.gatt import (
     Char,
     ChannelError,
-    Service,
     describe_value,
     format_layout,
     pick_channels,
+    read_services,
     readable_chars,
     short_uuid,
     subscribable_chars,
 )
+from treadmill.simulator import SimulatedTreadmill
 
 NOT_FOUND = "No matching device found."
 CLOSE_OTHER_APPS = "Close FitShow, Kinomap and any other app using the treadmill's Bluetooth first."
+CONFIRMATION = "the belt may move"
+SAFETY_CONDITIONS = f"""\
+THIS WILL MOVE THE REAL BELT. Go on only if all of this is true:
+  - You are standing beside the belt, not on it, and nobody else is on it.
+  - The power plug is within arm's reach. It is the only physical stop, and it
+    has not been tried on a moving belt yet.
+  - You have compared the rows of ftms-bytes.md that were not seen on the device
+    with the official FTMS specification.
+  - The speed is {ftms.MIN_KMH} km/h, unless Stop from this app has already worked once.
+Ctrl-C stops the belt at any time. If the belt does not stop, pull the plug."""
 
 
 def format_frame(ts: datetime, data: bytes, channel: str | None = None) -> str:
@@ -99,16 +114,7 @@ async def _listen(device: Device, config: Config) -> int:
 
     print(f"Connecting to {device.name} ({device.address}) ...")
     async with BleakClient(device.address) as client:
-        services = [
-            Service(
-                uuid=s.uuid,
-                chars=tuple(
-                    Char(uuid=c.uuid, properties=tuple(c.properties), handle=c.handle)
-                    for c in s.characteristics
-                ),
-            )
-            for s in client.services
-        ]
+        services = read_services(client.services)
         print("GATT layout:")
         print(format_layout(services))
 
@@ -182,6 +188,67 @@ def cmd_listen(args: argparse.Namespace) -> int:
         return 0
 
 
+def _at_a_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _confirm_real(speed: float, hold: float, cap: float, device: Device) -> bool:
+    """Show the safety conditions (epic C5) and wait for the exact text."""
+    print()
+    print(SAFETY_CONDITIONS)
+    cap_units = ftms.cap_units(cap)
+    sent = min(ftms.speed_units(speed), cap_units) / 100
+    print(f"Treadmill: {device.name or '(no name)'} ({device.address}).")
+    print(f"Speed {sent:g} km/h for {hold:g} s; the cap is {cap_units / 100:g} km/h.")
+    return input(f'Type "{CONFIRMATION}" to go on: ') == CONFIRMATION
+
+
+def _pick_real(args: argparse.Namespace, config: Config, cap: float) -> Device | None:
+    """The confirmed device, or None after saying why there is none."""
+    if not _at_a_terminal():
+        print("--real needs a person at an interactive terminal. Nothing was sent.")
+        return None
+    prefixes = _prefixes(config)
+    try:
+        print(CLOSE_OTHER_APPS)
+        devices = asyncio.run(scan(args.timeout, prefixes))
+        _print_scan(devices, prefixes)
+        device = choose_device(devices, args.index, args.name, prefixes=prefixes)
+        if device is None:
+            print(NOT_FOUND)
+            return None
+        if _confirm_real(args.speed, args.hold, cap, device):
+            return device
+    except (EOFError, KeyboardInterrupt):
+        print()
+    print("Not confirmed. Did not connect; nothing was sent.")
+    return None
+
+
+def cmd_belt_test(args: argparse.Namespace) -> int:
+    config = _load(args.config)
+    if config is None:
+        return 1
+    try:
+        ftms.speed_units(args.speed)
+        ftms.check_hold(args.hold)
+        cap = load_speed_cap(args.config)
+    except (ftms.LimitError, ConfigError) as e:
+        print(f"{e}. Nothing was sent.")
+        return 1
+    if not args.real and (args.name is not None or args.index is not None):
+        print("--name and --index pick a real treadmill, so they need --real. Nothing was sent.")
+        return 1
+    if args.real:
+        device = _pick_real(args, config, cap)
+        if device is None:
+            return 1
+        link = BleakLink(device.address)
+    else:
+        link = SimulatedTreadmill()
+    return belt_test.run(link, speed=args.speed, hold=args.hold, cap=cap, recordings=args.recordings)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="treadmill", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -200,6 +267,17 @@ def build_parser() -> argparse.ArgumentParser:
     pick.add_argument("--name", help="pick by exact name, e.g. LJJ-071B9F")
     common(p_listen)
     p_listen.set_defaults(func=cmd_listen)
+
+    p_belt = sub.add_parser("belt-test", help="start, set a speed, hold it and stop, on a simulated treadmill")
+    p_belt.add_argument("--speed", type=float, default=1.0, help="km/h, in steps of 0.1 (default 1.0)")
+    p_belt.add_argument("--hold", type=float, default=20.0, help="seconds to hold the speed (default 20)")
+    p_belt.add_argument("--recordings", type=Path, default=Path("recordings"), help="folder for the recording")
+    p_belt.add_argument("--real", action="store_true", help="move the REAL belt, after a typed confirmation")
+    pick = p_belt.add_mutually_exclusive_group()
+    pick.add_argument("--index", type=int, help="with --real: pick by index in the list this scan prints")
+    pick.add_argument("--name", help="with --real: pick by exact name, e.g. LJJ-071B9F")
+    common(p_belt)
+    p_belt.set_defaults(func=cmd_belt_test)
     return parser
 
 

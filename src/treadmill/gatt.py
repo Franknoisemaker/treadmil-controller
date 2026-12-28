@@ -6,7 +6,9 @@ device can push data on.
 from __future__ import annotations
 
 import struct
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 BASE_SUFFIX = "-0000-1000-8000-00805f9b34fb"
 
@@ -44,6 +46,20 @@ class Channels:
 
 class ChannelError(Exception):
     """The channels could not be chosen; the message says why."""
+
+
+def read_services(bleak_services: Iterable[Any]) -> list[Service]:
+    """bleak's services as plain records."""
+    return [
+        Service(
+            uuid=s.uuid,
+            chars=tuple(
+                Char(uuid=c.uuid, properties=tuple(c.properties), handle=c.handle)
+                for c in s.characteristics
+            ),
+        )
+        for s in bleak_services
+    ]
 
 
 def format_layout(services: list[Service]) -> str:

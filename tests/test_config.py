@@ -1,6 +1,6 @@
 import pytest
 
-from treadmill.config import Config, ConfigError, load_config
+from treadmill.config import Config, ConfigError, load_config, load_speed_cap
 
 
 def test_missing_file_means_no_fallback(tmp_path):
@@ -49,3 +49,28 @@ def test_example_config_parses():
 
     example = Path(__file__).parent.parent / "config.example.toml"
     assert load_config(example) == Config()
+    assert load_speed_cap(example) == 10.0
+
+
+@pytest.mark.parametrize("text, cap", [("", 10.0), ("[speed]\n", 10.0), ("[speed]\nmax_kmh = 5\n", 5.0),
+                                       ("[speed]\nmax_kmh = 1.0\n", 1.0), ("[speed]\nmax_kmh = 10\n", 10.0),
+                                       ("[speed]\nmax_kmh = 5.55\n", 5.5)])
+def test_speed_cap(tmp_path, text, cap):
+    p = tmp_path / "config.toml"
+    assert load_speed_cap(p) == 10.0  # no file
+    p.write_text(text)
+    assert load_speed_cap(p) == cap
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["speed = 5\n", "[speed\n", "[speed]\nmax_kmph = 5\n"]
+    + [f"[speed]\nmax_kmh = {v}\n" for v in ("10.1", "0.9", "nan", "inf", '"5"', "true", "-3", "1" + "0" * 400)],
+)
+def test_bad_speed_cap(tmp_path, text):
+    p = tmp_path / "config.toml"
+    p.write_text(text)
+    with pytest.raises(ConfigError):
+        load_speed_cap(p)
+    if not text.startswith("[speed\n"):
+        assert load_config(p) == Config()  # scan and listen do not care
