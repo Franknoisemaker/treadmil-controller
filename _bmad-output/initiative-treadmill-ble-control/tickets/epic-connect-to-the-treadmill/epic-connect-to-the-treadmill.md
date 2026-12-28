@@ -9,7 +9,7 @@ sources:
   - docs/hardware/fs-9f1b07.md
 companions: []
 after: []
-status: in-progress
+status: done
 refined: true
 risk: medium
 ---
@@ -55,6 +55,7 @@ The owner sees their treadmill talking to the Mac, and the project knows exactly
 
 ## Notes
 
+- Decision: 2026-12-27 — epic done, confirmed by the owner: the app connects to the real treadmill and prints its live frames (story 1, done), and the channels, reported speed limits and lack of incline are recorded in docs/hardware/fs-9f1b07.md. Spike 2 was dropped.
 - Decision: 2026-12-27 — spike 2 dropped; R5 is met by the hardware record story 1 wrote (docs/hardware/fs-9f1b07.md), and the frame check (OQ-2) moves to Epic 2's belt test.
 - Decision: 2026-12-27 — the owner accepted story 1 as done.
 - Decision: 2026-12-01 — no epic PRD; the parent PRD's saved items and the original Stories 1.1–1.3 settle this epic at personal stakes.
