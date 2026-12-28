@@ -3,7 +3,18 @@ from datetime import datetime
 import pytest
 
 from treadmill.cli import format_frame
-from treadmill.gatt import ChannelError, Char, Service, format_layout, full_uuid, pick_channels
+from treadmill.gatt import (
+    ChannelError,
+    Char,
+    Service,
+    describe_value,
+    format_layout,
+    full_uuid,
+    pick_channels,
+    readable_chars,
+    short_uuid,
+    subscribable_chars,
+)
 
 FFE1 = full_uuid("ffe1")
 FFE4 = full_uuid("ffe4")
@@ -95,3 +106,35 @@ def test_short_form_config_uuids_are_accepted():
     chars = [Char(FFE1, ("write",)), Char(FFF2, ("write",)), Char(FFE4, ("notify",))]
     channels, _ = pick_channels(chars, "FFF2", " ffe4 ")
     assert (channels.write, channels.notify) == (FFF2, FFE4)
+
+
+def test_short_uuid():
+    assert short_uuid(FFE1.upper()) == "ffe1"
+    assert short_uuid("d18d2c10-c44c-11e8-a355-529269fb1459") == "d18d2c10-c44c-11e8-a355-529269fb1459"
+
+
+def test_readable_and_subscribable_chars():
+    chars = [Char(FFE1, ("read",)), Char(FFE4, ("notify",)), Char(FFF2, ("write", "indicate")), Char(AE01, ("write",))]
+    assert readable_chars(chars) == [chars[0]]
+    assert subscribable_chars(chars) == [chars[1], chars[2]]
+
+
+@pytest.mark.parametrize(
+    "uuid, data, expected",
+    [
+        (full_uuid("2a29"), b"FitShow\x00", "46 69 74 53 68 6f 77 00  (manufacturer: 'FitShow')"),
+        (full_uuid("2ad4"), bytes([0x64, 0, 0xB0, 0x04, 0x0A, 0]), "64 00 b0 04 0a 00  (speed 1-12 km/h, step 0.1)"),
+        (full_uuid("2ad5"), bytes([0, 0, 0x78, 0, 0x0A, 0]), "00 00 78 00 0a 00  (incline 0-12 %, step 1)"),
+        (full_uuid("2ad4"), b"\x01", "01"),  # too short to decode: raw only
+        (full_uuid("fff3"), b"ok", "6f 6b  ('ok')"),
+        (full_uuid("fff3"), b"\x01\xff", "01 ff"),
+        (full_uuid("fff3"), b"", "(empty)"),
+    ],
+)
+def test_describe_value(uuid, data, expected):
+    assert describe_value(uuid, data) == expected
+
+
+def test_format_frame_with_channel_tag():
+    ts = datetime(2026, 12, 1, 9, 5, 7, 123456)
+    assert format_frame(ts, b"\x02\x03", "fff1") == "09:05:07.123  fff1  02 03"

@@ -1,8 +1,14 @@
-"""GATT layout logging and write/notify channel choice (docs/prd.md Appendix A)."""
+"""GATT layout logging, write/notify channel choice (docs/prd.md Appendix A),
+and the read-only extras `listen` uses: readable values and every channel the
+device can push data on.
+"""
 
 from __future__ import annotations
 
+import struct
 from dataclasses import dataclass, field
+
+BASE_SUFFIX = "-0000-1000-8000-00805f9b34fb"
 
 
 def full_uuid(short: str) -> str:
@@ -20,6 +26,7 @@ WRITE_PROPS = {"write", "write-without-response"}
 class Char:
     uuid: str
     properties: tuple[str, ...]
+    handle: int = 0  # bleak's handle; reads and subscriptions use it, so duplicate UUIDs are safe
 
 
 @dataclass(frozen=True)
@@ -98,3 +105,49 @@ def pick_channels(
             )
     notes.append("using write/notify UUIDs from config")
     return Channels(write, notify, "config"), notes
+
+
+def short_uuid(uuid: str) -> str:
+    """`0000fff1-0000-...` -> `fff1`; vendor 128-bit UUIDs are left whole."""
+    u = uuid.lower()
+    if u.startswith("0000") and u.endswith(BASE_SUFFIX):
+        return u[4:8]
+    return u
+
+
+def readable_chars(chars: list[Char]) -> list[Char]:
+    return [c for c in chars if "read" in c.properties]
+
+
+def subscribable_chars(chars: list[Char]) -> list[Char]:
+    return [c for c in chars if {"notify", "indicate"} & set(c.properties)]
+
+
+# Device Information Service (0x180a) values that are text.
+TEXT_VALUES = {
+    full_uuid("2a29"): "manufacturer",
+    full_uuid("2a24"): "model",
+    full_uuid("2a25"): "serial",
+    full_uuid("2a27"): "hardware rev",
+    full_uuid("2a26"): "firmware rev",
+    full_uuid("2a28"): "software rev",
+}
+SPEED_RANGE = full_uuid("2ad4")  # Fitness Machine: supported speed range
+INCLINE_RANGE = full_uuid("2ad5")  # Fitness Machine: supported inclination range
+
+
+def describe_value(uuid: str, data: bytes) -> str:
+    """Raw hex always (it is the evidence), plus a reading where the meaning is standard."""
+    raw = data.hex(" ") or "(empty)"
+    u = uuid.lower()
+    if u in TEXT_VALUES:
+        return f"{raw}  ({TEXT_VALUES[u]}: {data.decode('utf-8', 'replace').rstrip(chr(0))!r})"
+    if u == SPEED_RANGE and len(data) >= 6:
+        lo, hi, step = struct.unpack_from("<HHH", data)
+        return f"{raw}  (speed {lo / 100:g}-{hi / 100:g} km/h, step {step / 100:g})"
+    if u == INCLINE_RANGE and len(data) >= 6:
+        lo, hi, step = struct.unpack_from("<hhH", data)
+        return f"{raw}  (incline {lo / 10:g}-{hi / 10:g} %, step {step / 10:g})"
+    if data and all(32 <= b < 127 for b in data):
+        return f"{raw}  ({data.decode('ascii')!r})"
+    return raw

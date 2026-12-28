@@ -8,3 +8,7 @@
 [ble]
 # write_uuid = "0000ffe1-0000-1000-8000-00805f9b34fb"
 # notify_uuid = "0000ffe4-0000-1000-8000-00805f9b34fb"
+
+[scan]
+# Names that mark a device as a likely treadmill in `scan` (default: FS-, LJJ-).
+# name_prefixes = ["FS-", "LJJ-"]

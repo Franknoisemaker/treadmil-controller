@@ -13,7 +13,7 @@ DEVICES = [
 
 @pytest.mark.parametrize(
     "name, expected",
-    [("FS-9f1b07", True), ("FS-", True), ("fs-9f1b07", False), ("Headphones", False), ("", False), (None, False)],
+    [("FS-9f1b07", True), ("FS-", True), ("LJJ-071B9F", True), ("ljj-071b9f", False), ("fs-9f1b07", False), ("Headphones", False), ("", False), (None, False)],
 )
 def test_is_treadmill_name(name, expected):
     assert is_treadmill_name(name) is expected

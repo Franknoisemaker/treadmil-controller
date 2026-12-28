@@ -31,6 +31,8 @@ context: []
 
 **Decisions (2026-12-01):** The fallback config is an optional, gitignored `config.toml` in the project root, with a committed `config.example.toml` and no CLI UUID flags. The README installs and runs with uv (`uv sync`, `uv run …`).
 
+**Decisions (2026-12-27, owner, after the first hardware run):** The unit advertises as `LJJ-071B9F` (the FitShow app calls it `FS-9f1b07`). `LJJ-` is flagged alongside `FS-`, and `[scan] name_prefixes` in `config.toml` overrides the list. The treadmill has no console and sent no frames while idle on `fff1`, so `listen` also reads every readable characteristic and subscribes to every notify/indicate characteristic. Both remain listen-only: no command is written. Whether to send a status request, or to move live frames to Epic 2, is decided after the next run.
+
 ## I/O & Edge-Case Matrix
 
 | Scenario | Input / State | Expected Output / Behavior | Error Handling |
@@ -79,6 +81,8 @@ context: []
 - Implemented directly in the planning session, not by a subagent. `uv.lock` was added by `uv sync` and should be committed.
 - Real scan run (treadmill off): 22 devices listed, no `FS-` device, "No matching device found.", exit 1, no traceback. The live scan also exposed columns going out of line past index 9; fixed, with a test.
 - Added `tests/test_cli.py`, which uses a fake `BleakClient` to cover the matrix rows that involve Bluetooth (nothing found, channel failure, the Ctrl-C path: stop_notify then disconnect). The fake fails the test if anything calls `write_gatt_char`.
+
+- 2026-12-27 follow-up after the owner's first real run. Changes: `LJJ-` prefix plus configurable `name_prefixes` (scan and listen gained `--config`), reading every readable value with a standard decoding for device-info text and the FTMS speed/incline ranges, and subscribing to every notify/indicate channel with frames tagged by channel. Reads and subscriptions use bleak handles, so duplicate UUIDs are safe. A failed read or subscribe is reported and listening continues. `docs/hardware/fs-9f1b07.md` now holds the real layout and channels. Tests: 76 passed. No reviewer subagent ran on this follow-up.
 
 ## Plan Change Log
 

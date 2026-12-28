@@ -19,7 +19,24 @@ def test_file_without_ble_table(tmp_path):
     assert load_config(p) == Config()
 
 
-@pytest.mark.parametrize("text", ["[ble\n", "ble = 3\n", "[ble]\nwrite_uuid = 5\n"])
+def test_reads_name_prefixes(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('[scan]\nname_prefixes = ["LJJ-", "FS-"]\n')
+    assert load_config(p).name_prefixes == ("LJJ-", "FS-")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[ble\n",
+        "ble = 3\n",
+        "[ble]\nwrite_uuid = 5\n",
+        "scan = 1\n",
+        "[scan]\nname_prefixes = \"LJJ-\"\n",
+        "[scan]\nname_prefixes = []\n",
+        "[scan]\nname_prefixes = [\"\"]\n",
+    ],
+)
 def test_malformed_config_is_an_error(tmp_path, text):
     p = tmp_path / "config.toml"
     p.write_text(text)

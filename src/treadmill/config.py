@@ -17,6 +17,7 @@ class ConfigError(Exception):
 class Config:
     write_uuid: str | None = None
     notify_uuid: str | None = None
+    name_prefixes: tuple[str, ...] | None = None  # None: use devices.DEFAULT_PREFIXES
 
 
 def load_config(path: Path = DEFAULT_PATH) -> Config:
@@ -36,4 +37,14 @@ def load_config(path: Path = DEFAULT_PATH) -> Config:
         if v is not None and not isinstance(v, str):
             raise ConfigError(f"{path}: [ble] {key} must be a string")
         values[key] = v or None
+    scan = data.get("scan", {})
+    if not isinstance(scan, dict):
+        raise ConfigError(f"{path}: [scan] must be a table")
+    prefixes = scan.get("name_prefixes")
+    if prefixes is not None:
+        if not isinstance(prefixes, list) or not prefixes or not all(
+            isinstance(p, str) and p for p in prefixes
+        ):
+            raise ConfigError(f"{path}: [scan] name_prefixes must be a non-empty list of strings")
+        values["name_prefixes"] = tuple(prefixes)
     return Config(**values)
