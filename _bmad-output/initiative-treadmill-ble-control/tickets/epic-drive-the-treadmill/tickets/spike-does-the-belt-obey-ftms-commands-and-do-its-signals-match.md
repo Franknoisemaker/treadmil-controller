@@ -1,0 +1,70 @@
+---
+id: 2
+type: spike
+title: "Does the belt obey FTMS commands, and do its signals match?"
+parent: epic-drive-the-treadmill
+covers: [R5]
+after: [1, 5]
+refined: true
+hitl: true
+risk: high
+---
+
+# Does the belt obey FTMS commands, and do its signals match?
+
+## Description
+
+No app has been seen moving this belt on command. The owner runs the rehearsed belt test on the real treadmill and records what the belt does and what the treadmill reports. The whole-run story (2.3) and the reconnect story (2.4) are built from the answer.
+
+## Approach
+
+The owner does every run, beside the belt, with nobody on it and the power plug within arm's reach. Film each run with the belt and the terminal both in view.
+
+1. **Prepare.** Compare every row of ftms-bytes.md not marked **device** with the official FTMS specification, and correct it there and in the app first if it is wrong. Read through one recorded rehearsal of each test, the short one and the longer one (2.5). Know which breaker cuts the treadmill's socket. Close every other app that uses the treadmill's Bluetooth.
+2. **Plug run, 1.0 km/h, 60 s hold.** Once the belt moves, pull the plug. The app should report the lost connection and exit with an error; that is expected here. Plug the treadmill back in and check that the belt stays still.
+3. **Stop run, 1.0 km/h, 20 s hold.** Let the test finish by itself.
+4. **Early Stop run, 1.0 km/h.** Press Ctrl-C as soon as start is accepted. Watch for 30 s whether the belt still begins to move.
+5. **Lost-link run, 1.0 km/h, 120 s hold.** Once the belt moves, turn the Mac's Bluetooth off. Watch the belt for 60 s. If it is still moving, turn Bluetooth on, run `listen` for 10 s to see whether the treadmill accepts a connection and what it reports, then pull the plug.
+6. **Speed and pause run.** Only after step 3 worked twice. Run the longer test from 2.5: 2.0 km/h right after start and again 15 s later, then 1.5, pause, resume and stop.
+7. **Record.** Copy the recordings to `docs/hardware/captures/` and write the answers in `docs/hardware/fs-9f1b07.md`.
+
+Stop the session if the belt does not obey start or Stop, or if the plug does not stop it (then use the breaker). Bring the control path back to the owner; do not switch to FitShow commands.
+
+Time box: two sittings. A question still open after that is recorded as open, with what was tried.
+
+## Acceptance Criteria
+
+1. **The plug is proven first**
+   Verify: the hardware record says whether pulling the plug stopped the moving belt, about how long that took, and whether the belt stayed still when power came back.
+2. **Obedience is known for each command**
+   Verify: for take control, start, target speed, pause, resume and stop, the hardware record gives the bytes sent, the treadmill's answer, and what the belt was seen to do.
+3. **Ignored and dropped speeds are told apart**
+   Verify: the record says whether there is a start countdown and how long it lasts, and what happened to a speed sent during it and to the same speed sent once running. It states whether 2.3 needs the start-speed gate.
+4. **Stop during start-up is known**
+   Verify: the record says whether an accepted Stop before the belt moves keeps it still, and whether speed 0 is reported while the belt is about to move.
+5. **Each state has its signal**
+   Verify: the record shows captured frames for idle, countdown (if any), running, paused and stopped, and the reported speed beside the speed seen on the film.
+6. **The lost link is known**
+   Verify: the record says whether the belt runs on or stops when Bluetooth drops, after how long, and whether the treadmill accepts a new connection while moving.
+7. **The byte reference is corrected**
+   Verify: in ftms-bytes.md, every row seen in these runs is marked **device**, and any wrong row is corrected.
+8. **The evidence is kept**
+   Verify: each run's recording is in `docs/hardware/captures/`, marked as a real run.
+9. **The owner accepts the answers**
+   Verify: a dated `Decision:` line in this spike's Notes says whether the epic goes on over FTMS.
+
+## References
+
+- parent — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/epic-drive-the-treadmill.md, Requirements R5, Constraints C4 and C5, Boundaries
+- companion — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/ftms-bytes.md
+- hardware — docs/hardware/fs-9f1b07.md, Limits and features, Sample raw frames
+- prd — docs/prd.md, Critical behavioral quirk — the "start-speed gate"
+- guide — README.md, Belt test
+- story — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/tickets/story-the-owner-rehearses-speed-changes-pause-and-resume.md, the longer test used in step 6
+
+## Notes
+
+- Decision: 2026-12-28 — the owner agreed to try the plug first, at 1.0 km/h, with the app's Stop as its backup. This settles the plug question in epic C5.
+- Decision: 2026-12-28 — a longer rehearsal (2.5) comes first, because the short belt test cannot do step 6.
+- High risk: this is the first time an app moves this belt. Extra check: the Stop run is repeated once and must give the same result before step 6.
+- From 2.1: Stop counts as confirmed at the first report of speed 0 after it is accepted. During a countdown that could be too early; step 4 checks it.

@@ -13,13 +13,25 @@ risk = "high"
 refine = true
 
 [[entry]]
+id = 5
+type = "story"
+title = "The owner rehearses speed changes, pause and resume"
+description = "A longer belt test sends a speed right after start and again later, changes it while running, pauses, resumes and stops. It is rehearsed on the simulated treadmill, and 2.2 then runs it on the real belt."
+verify = "With no treadmill present, pytest and a rehearsal show the whole sequence, with and without a simulated countdown that drops speeds, and Stop still overtaking everything within 500 ms."
+covers = ["R1", "R3", "R4"]
+after = [1]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
 id = 2
 type = "spike"
 title = "Does the belt obey FTMS commands, and do its signals match?"
 description = "The owner stands beside the belt and runs the rehearsed test on the real treadmill, with the power plug within reach. The recording shows whether control works, how each state is signalled and what a dropped link does, and 2.3 and 2.4 are built from it."
 verify = "The hardware record states, with captured frames, whether start, target speed and stop were obeyed, whether a countdown drops speed commands, and what the belt does when Bluetooth drops."
 covers = ["R5"]
-after = [1]
+after = [1, 5]
 hitl = true
 risk = "high"
 refine = true
@@ -36,7 +48,7 @@ after = [2]
 hitl = false
 risk = "high"
 refine = true
-notes = ["From 2.1: answers carry only the command code, so a write that timed out can leave an entry in Controller._unanswered that takes the answer to a later command with the same code (set speed; Pause and Stop). Settle this before sending repeated speeds or Pause.", "From 2.1: nothing keeps the Mac awake. If it goes to sleep during a run, no command, including Stop, is sent until it wakes. Check whether macOS sleeps while the treadmill is connected, and keep it awake during a run if so."]
+notes = ["From 2.1: answers carry only the command code, so a write that timed out can leave an entry in Controller._unanswered that takes the answer to a later command with the same code (set speed; Pause and Stop). 2.5 settles this; keep it settled when commands are retried.", "From 2.1: nothing keeps the Mac awake. If it goes to sleep during a run, no command, including Stop, is sent until it wakes. Check whether macOS sleeps while the treadmill is connected, and keep it awake during a run if so."]
 
 [[entry]]
 id = 4

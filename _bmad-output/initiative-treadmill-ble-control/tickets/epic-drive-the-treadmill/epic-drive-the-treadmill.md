@@ -73,6 +73,9 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 - Decision: 2026-12-27 — the rehearsal (2.1) comes before the belt test (2.2), because the test needs the speed cap and Stop in place. 2.3 and 2.4 wait for the test's recording.
 - Decision: 2026-12-27 — 2.4 follows 2.3 because both change the same connection and command code.
 - Decision: 2026-12-27 — 2.2 to 2.4 stay as outlines until the belt test, which will shape them.
+- Decision: 2026-12-28 — a longer rehearsal (2.5) with a repeated speed, pause and resume comes before the belt test (2.2), because 2.2 needs it to tell a dropped speed from an ignored one.
+- Decision: 2026-12-28 — 2.2 to 2.4 are drafted now, at the owner's request. 2.3 and 2.4 stay unapproved until 2.2's results are in. This replaces the 2026-12-27 decision to keep them as outlines.
+- Decision: 2026-12-28 — the belt test proves the plug first, in its first run at 1.0 km/h, with Stop as backup (C5).
 - Decision: 2026-12-27 — the physical stop is the power plug (OQ-6, first part).
 - Decision: 2026-12-27 — the FitShow app cannot start the belt (owner), so the plug cannot be tried before this app first moves it; C5 changed accordingly.
 - Decision: 2026-12-27 — no epic PRD; the parent PRD settles this epic at personal stakes.
