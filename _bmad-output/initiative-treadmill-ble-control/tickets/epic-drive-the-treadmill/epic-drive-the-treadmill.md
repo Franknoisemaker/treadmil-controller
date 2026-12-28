@@ -42,7 +42,7 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 - C2 (parent C4): The protocol comes from the FTMS specification and documented facts; no QDomyos-Zwift code is copied.
 - C3 (docs/prd.md NFR6): The code that builds commands and reads frames has no Bluetooth dependency, so it is tested without hardware.
 - C4 (owner, 2026-12-27): Automated builds and tests never connect to the real treadmill. Only the owner, present at the treadmill, runs anything that can move the belt.
-- C5 (owner, 2026-12-27): The belt test runs with the owner beside the belt, never on it, and the power plug within arm's reach. The plug is tried once first, with the belt started from the FitShow app. The owner also checks the rows of ftms-bytes.md not seen on the device against the official specification. Speed stays at 1.0 km/h until Stop from this app has worked once.
+- C5 (owner, 2026-12-27): The belt test runs with the owner beside the belt, never on it, and the power plug within arm's reach. The plug cannot be tried in advance, because nothing but this app can start the belt (the FitShow app cannot). How the belt test first proves the plug stops the belt is settled when 2.2 is refined. The owner also checks the rows of ftms-bytes.md not seen on the device against the official specification. Speed stays at 1.0 km/h until Stop from this app has worked once.
 
 ## Done when
 
@@ -74,5 +74,6 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 - Decision: 2026-12-27 — 2.4 follows 2.3 because both change the same connection and command code.
 - Decision: 2026-12-27 — 2.2 to 2.4 stay as outlines until the belt test, which will shape them.
 - Decision: 2026-12-27 — the physical stop is the power plug (OQ-6, first part).
+- Decision: 2026-12-27 — the FitShow app cannot start the belt (owner), so the plug cannot be tried before this app first moves it; C5 changed accordingly.
 - Decision: 2026-12-27 — no epic PRD; the parent PRD settles this epic at personal stakes.
 - Waits on epic-connect-to-the-treadmill because: it needs the connection and the recorded channels and limits.

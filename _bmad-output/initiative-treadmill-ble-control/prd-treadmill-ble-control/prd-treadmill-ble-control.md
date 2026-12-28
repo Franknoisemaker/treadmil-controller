@@ -27,7 +27,7 @@ sources:
 ## Problem and users
 Written for the developer building this and the coding agents that help. It builds on the original PRD in [docs/prd.md](../../../docs/prd.md) and on what the real treadmill showed on 2026-12-27, in [docs/hardware/fs-9f1b07.md](../../../docs/hardware/fs-9f1b07.md). Where the two disagree, the hardware record wins.
 
-The treadmill's vendor app is gone, so its owner can no longer change speed remotely. The treadmill has no console, so Bluetooth is the only way to operate it. Kinomap can read speed and distance but cannot control speed, and the official FitShow app starts the belt but speed changes don't stick.
+The treadmill's vendor app is gone, so its owner can no longer change speed remotely. The treadmill has no console, so Bluetooth is the only way to operate it. Kinomap can read speed and distance but cannot control speed, and the official FitShow app cannot start the belt (owner, 2026-12-27). Only this app will be able to move it.
 
 The treadmill is called `FS-9f1b07` in the FitShow app and advertises over Bluetooth as `LJJ-071B9F`. It exposes the standard Bluetooth Fitness Machine Service (FTMS), sends treadmill data on it about once a second, and its feature flags say it accepts a target speed. The FitShow channel the original PRD planned to use sent nothing. This app therefore controls the treadmill over FTMS. That control is not yet proven: no app has been seen changing this belt's speed, so a belt test comes before the rest of the driving work.
 
@@ -170,7 +170,7 @@ Answered on 2026-12-27, from [docs/hardware/fs-9f1b07.md](../../../docs/hardware
 | **OQ-1 — Real UUIDs** | Service `1826`, commands on `2ad9`, treadmill data on `2acd` |
 | **OQ-3 — Incline scale** | Does not apply: no incline |
 | **OQ-4 — Real limits** | 1.0–10.0 km/h in 0.1 steps, as reported by the device; to be confirmed when the belt moves |
-| **OQ-6 — Physical stop** (first part) | The power plug, from the owner; to be tried once before the app first moves the belt |
+| **OQ-6 — Physical stop** (first part) | The power plug, from the owner. It cannot be tried before the app first moves the belt, because nothing else can start it; how the belt test first proves it is settled when 2.2 is refined |
 
 ### Risks
 
@@ -191,6 +191,7 @@ All made by the owner on 2026-12-27, after the connection story's hardware findi
 | Put the first command to the belt at the start of E02; E01 sends none | The remaining E01 spike needed a console that does not exist | E01, E02 |
 | Rehearse on a simulated treadmill (2.1) before the belt test (2.2) | The belt test needs the speed cap and Stop already in place | E02 |
 | The physical stop is the power plug | There is no console, and the app cannot stop the belt without a connection | OQ-6, risks, E02 |
+| The plug is not tried before the belt test | The FitShow app cannot start the belt, so only this app can move it | OQ-6, E02 C5 |
 
 These replace the original PRD's claim that the module lacks the FTMS control point `2ad9`, and its Appendix A as the protocol reference.
 
