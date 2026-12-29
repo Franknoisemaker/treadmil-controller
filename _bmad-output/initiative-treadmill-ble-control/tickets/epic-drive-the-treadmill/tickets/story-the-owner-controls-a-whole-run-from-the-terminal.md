@@ -109,3 +109,4 @@ The belt test follows a fixed script. Here the owner drives: start, change speed
 - From 2.1: a write that timed out can leave an entry that takes the answer to a later command with the same code (set speed; pause and stop). 2.5 settles it; criterion 7 keeps it settled when commands are retried.
 - From 2.5: after one lost write, every later command with the same code is answered in doubt, so it waits the full answer time (3 s) and is sent twice, until the run ends. Harmless in the belt test, but it would slow every speed change in a live run.
 - Decision: 2026-12-28 — commands go over FitShow (2.6). The two notes above describe FTMS answers; check criteria 7 and 8 against the FitShow answers 2.2 records before this story is approved.
+- From 2.6: commands are written once and never matched to an answer, and Controller._unanswered is gone, so the 2.1 note about it no longer applies; a retried start or resume could restart a belt that somebody paused.

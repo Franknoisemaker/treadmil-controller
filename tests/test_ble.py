@@ -7,8 +7,9 @@ import pytest
 
 from treadmill import belt_test
 from treadmill.ble import BleakLink
+from treadmill.fitshow import QUESTIONS, START, STOP
 from treadmill.gatt import full_uuid
-from treadmill.simulator import SimulatedTreadmill
+from treadmill.simulator import SPEED, SimulatedTreadmill, key_of
 
 
 class Char:
@@ -27,9 +28,10 @@ class FakeClient:
 
     last = None
     disconnect_error = None
-    hang_first_start = False
+    hang_start = False
+    dies_silently = False  # once a speed was written, and nobody is told
     absent = None  # short UUID of a channel or service this device lacks
-    HANDLES = {41: "2ad9", 42: "2acd", 43: "2ad3", 44: "2ada"}
+    HANDLES = {11: "fff1", 42: "2acd", 43: "2ad3", 44: "2ada"}
 
     def __init__(self, address, disconnected_callback=None):
         self.address, self.on_disconnect = address, disconnected_callback
@@ -39,28 +41,40 @@ class FakeClient:
 
     async def connect(self):
         await self.sim.connect(lambda: self.on_disconnect(self))
-        decoy = Char(full_uuid("2ad9"), ["write", "indicate"], 9)
+        decoy = Char(full_uuid("fff2"), ["write", "write-without-response"], 9)
+        fitshow = [Char(full_uuid("fff1"), ["notify"], 11), Char(full_uuid("fff2"), ["write-without-response"], 12)]
         ftms = [
             Char(full_uuid("2ad9"), ["write", "indicate"], 41),
             Char(full_uuid("2acd"), ["notify"], 42),
             Char(full_uuid("2ad3"), ["read", "notify"], 43),
             Char(full_uuid("2ada"), ["notify"], 44),
         ]
-        self.services = [Svc(full_uuid("fff0"), [decoy, Char(full_uuid("fff2"), ["write"], 10)]),
-                         Svc(full_uuid("1826"), [c for c in ftms if c.uuid != full_uuid(self.absent or "0000")])]
-        self.services = [s for s in self.services if s.uuid != full_uuid(self.absent or "0000")]
+        absent = full_uuid(self.absent or "0000")
+        self.services = [
+            Svc(full_uuid(uuid), [c for c in chars if c.uuid != absent])
+            for uuid, chars in (("ffc0", [decoy]), ("fff0", fitshow), ("1826", ftms))
+            if full_uuid(uuid) != absent
+        ]
+
+    @property
+    def is_connected(self):
+        return self.sim.connected
 
     async def start_notify(self, handle, callback):
         await self.sim.subscribe(self.HANDLES[handle], lambda d: callback(None, bytearray(d)))
 
     async def write_gatt_char(self, handle, data, response=None):
         self.writes.append((handle, bytes(data), response))
+        if not self.is_connected:
+            return  # macOS reports no failure for a write without response
         future = self.futures[handle] = asyncio.get_running_loop().create_future()
         try:
             await self.sim.write(bytes(data))
-            if not (self.hang_first_start and data == b"\x07"):
+            if not (self.hang_start and data == START):
                 asyncio.get_running_loop().call_soon(self._confirm, handle)
             await future
+            if self.dies_silently and key_of(data) == SPEED:
+                self.sim.connected = False
         finally:
             del self.futures[handle]
 
@@ -83,14 +97,16 @@ def client(monkeypatch):
 
 
 def run(tmp_path, **kw):
-    return belt_test.run(BleakLink("ADDR"), speed=1.0, hold=0.03, cap=10, recordings=tmp_path, **kw)
+    times = dict(watch_time=0.05, poll_interval=0.02, stop_try_timeout=1, learn_interval=0.2)
+    return belt_test.run(BleakLink("ADDR"), speed=1.0, hold=0.03, cap=10, recordings=tmp_path, **{**times, **kw})
 
 
-def test_full_run_writes_with_response_to_the_ftms_control_point(client, tmp_path, capsys):
+def test_full_run_writes_without_response_to_the_fitshow_channel(client, tmp_path, capsys):
     assert run(tmp_path) == 0
     assert client.last.address == "ADDR" and client.last.disconnected
-    assert client.last.writes == [
-        (41, bytes.fromhex(x), True) for x in ("00", "07", "02 64 00", "08 01")
+    assert {(handle, response) for handle, _, response in client.last.writes} == {(12, False)}
+    assert [data for _, data, _ in client.last.writes if data not in QUESTIONS] == [
+        START, bytes.fromhex("02 53 02 0a 00 5b 03"), STOP
     ]
     out = capsys.readouterr().out
     assert "REAL treadmill" in out and "dropped" not in out
@@ -103,16 +119,22 @@ def test_failing_disconnect_does_not_mask_the_result(client, monkeypatch, tmp_pa
 
 
 def test_stop_survives_a_hanging_write(client, monkeypatch, tmp_path):
-    """With the answer lost too, Stop must not begin before the old write unwinds."""
-    monkeypatch.setattr(client, "hang_first_start", True)
-    real = SimulatedTreadmill.__init__
-    monkeypatch.setattr(SimulatedTreadmill, "__init__", lambda s, **k: real(s, **k, silent={b"\x07"}))
+    """Stop must not begin before the old write unwinds."""
+    monkeypatch.setattr(client, "hang_start", True)
     assert run(tmp_path, write_timeout=0.05) == 1
-    assert [w[1] for w in client.last.writes] == [b"\x00"] + [b"\x07"] * 3 + [b"\x08\x01"]
+    assert [w[1] for w in client.last.writes if w[1] not in QUESTIONS] == [START, STOP]
 
 
-@pytest.mark.parametrize("absent", ["1826", "2ad9", "2acd"])
-def test_device_without_ftms(client, monkeypatch, tmp_path, capsys, absent):
+def test_a_link_that_dies_silently_ends_the_run(client, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(client, "dies_silently", True)
+    assert run(tmp_path, answer_timeout=0.05) == 1
+    out = capsys.readouterr().out
+    assert "connection dropped" in out and belt_test.PULL_THE_PLUG in out
+    assert key_of(client.last.writes[-1][1]) == SPEED  # nothing is written to a dead link
+
+
+@pytest.mark.parametrize("absent", ["1826", "2acd", "fff0", "fff1", "fff2"])
+def test_device_without_a_channel_it_needs(client, monkeypatch, tmp_path, capsys, absent):
     monkeypatch.setattr(client, "absent", absent)
     assert run(tmp_path) == 1
     out = capsys.readouterr().out

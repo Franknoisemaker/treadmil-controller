@@ -9,21 +9,27 @@ from treadmill.gatt import Char, Service, read_services
 
 
 class BleakLink:
+    """For the belt test: writes to FitShow's `fff2`, listens there and on FTMS."""
+
     simulated = False
 
     def __init__(self, address: str) -> None:
         self.address = address
         self.services: list[Service] = []
         self._channels: dict[str, Char] = {}
+        self._on_drop: Callable[[], None] = lambda: None
         self._client = None
 
     async def connect(self, on_drop: Callable[[], None]) -> None:
         from bleak import BleakClient
 
+        self._on_drop = on_drop
         self._client = BleakClient(self.address, disconnected_callback=lambda _client: on_drop())
         await self._client.connect()
         self.services = read_services(self._client.services)
         self._channels, _ = ftms.find_channels(self.services)
+        if fitshow_channels := fitshow.find_channels(self.services):
+            self._channels[fitshow.WRITE], self._channels[fitshow.NOTIFY] = fitshow_channels
 
     async def subscribe(self, channel: str, on_data: Callable[[bytes], None]) -> None:
         await self._client.start_notify(
@@ -31,8 +37,12 @@ class BleakLink:
         )
 
     async def write(self, data: bytes) -> None:
-        # By handle, so only the 2ad9 inside service 1826 can ever be written.
-        await self._client.write_gatt_char(self._channels[ftms.CONTROL].handle, data, response=True)
+        # On macOS a write without response never fails, not even on a dead link.
+        if not self._client.is_connected:
+            self._on_drop()
+            raise ConnectionError("not connected")
+        # By handle, so only the fff2 inside service fff0 can ever be written.
+        await self._client.write_gatt_char(self._channels[fitshow.WRITE].handle, data, response=False)
 
     async def close(self) -> None:
         if self._client is not None:
@@ -40,7 +50,7 @@ class BleakLink:
 
 
 class BleakStatusLink:
-    """The real treadmill's FitShow channel; it can send the status question only."""
+    """The real treadmill's FitShow channel; it can send two fixed questions only."""
 
     simulated = False
 
@@ -60,10 +70,18 @@ class BleakStatusLink:
         await self._client.start_notify(char.handle, lambda _sender, data: on_data(bytes(data)))
 
     async def ask_status(self) -> None:
+        await self._ask(fitshow.STATUS_QUESTION)
+
+    async def ask_range(self) -> None:
+        await self._ask(fitshow.RANGE_QUESTION)
+
+    async def _ask(self, question: bytes) -> None:
+        if question not in fitshow.QUESTIONS:
+            raise ValueError("only questions may be sent")
         channels = fitshow.find_channels(self.services)
         if channels is None:
             raise ConnectionError("no FitShow channel")
-        await self._client.write_gatt_char(channels[0].handle, fitshow.STATUS_QUESTION, response=False)
+        await self._client.write_gatt_char(channels[0].handle, question, response=False)
 
     async def close(self) -> None:
         if self._client is not None:

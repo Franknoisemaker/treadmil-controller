@@ -1,5 +1,6 @@
-"""The FitShow status check: its one question, every result, and no Bluetooth."""
+"""The FitShow status check: its two questions, every result, and no Bluetooth."""
 
+import asyncio
 import json
 
 import bleak
@@ -54,11 +55,15 @@ def test_status_in_words(payload, state):
 def test_an_answer_is_reported_and_recorded(tmp_path, capsys):
     link = sim()
     code, entries = run(link, tmp_path)
-    assert (code, link.questions, link.connected) == (0, 1, False)
-    assert "the FitShow channel answers. State: idle" in capsys.readouterr().out
+    assert (code, link.questions, link.range_questions, link.connected) == (0, 1, 1, False)
+    out = capsys.readouterr().out
+    assert "the FitShow channel answers. State: idle. Speed unit: km/h." in out
+    assert "raw answer: 02 50 02 64 0a 00 3c 03" in out
     assert entries[0]["simulated"] is True
-    assert [e["bytes"] for e in entries if e["kind"] == "question"] == ["02 51 51 03"]
-    assert {"02 51 00 51 03"} == {e["bytes"] for e in entries if e.get("channel") == "fff1"}
+    assert [e["bytes"] for e in entries if e["kind"] == "question"] == ["02 51 51 03", "02 50 02 52 03"]
+    assert {"02 51 00 51 03", "02 50 02 64 0a 00 3c 03"} == {e["bytes"] for e in entries if e.get("channel") == "fff1"}
+    assert [(e["unit"], e["bytes"]) for e in entries if e["kind"] == "unit"] == [("km/h", "02 50 02 64 0a 00 3c 03")]
+    assert entries[-1]["unit"] == "km/h"
     assert (entries[-1]["answered"], entries[-1]["belt_moved"], entries[-1]["exit"]) == (True, False, 0)
 
 
@@ -69,6 +74,36 @@ def test_no_status_is_asked_three_times_then_reported(tmp_path, capsys, answer):
     assert (code, link.questions) == (1, 3)
     assert "did not answer with a status" in capsys.readouterr().out
     assert entries[-1]["answered"] is False
+
+
+@pytest.mark.parametrize(
+    "payload, asked, code, says",
+    [("50023e0601", 1, 0, "Speed unit: mph"), ("5002500500", 1, 1, "speed unit is not clear"),
+     ("5002640a", 3, 1, "raw answer: 02 50 02 64 0a 3c 03"), (None, 3, 1, "raw answer: none")],
+)
+def test_the_speed_range(tmp_path, capsys, payload, asked, code, says):
+    link = sim(range_answer=payload and fitshow.encode_frame(bytes.fromhex(payload)))
+    assert run(link, tmp_path)[0] == code
+    assert (link.questions, link.range_questions) == (1, asked)
+    assert says in capsys.readouterr().out
+
+
+def test_an_unreadable_range_does_not_replace_a_readable_one(tmp_path, capsys):
+    class EchoesTheQuestion(SimulatedFitShow):
+        async def ask_range(self):
+            await super().ask_range()
+            self.send("fff1", fitshow.RANGE_QUESTION)
+
+    code, entries = run(EchoesTheQuestion(tick=0.01), tmp_path)
+    assert code == 0 and entries[-1]["unit"] == "km/h"
+    assert "raw answer: 02 50 02 64 0a 00 3c 03" in capsys.readouterr().out
+
+
+def test_a_link_offers_no_way_to_send_a_command():
+    for link in (status_check.StatusLink, BleakStatusLink, SimulatedFitShow):
+        assert not hasattr(link, "write")
+    with pytest.raises(ValueError):
+        asyncio.run(BleakStatusLink("addr")._ask(fitshow.STOP))
 
 
 def test_a_belt_that_already_moves_is_not_asked(tmp_path, capsys):
@@ -143,7 +178,8 @@ class FakeClient:
 
     async def write_gatt_char(self, handle, data, response):
         self.writes.append((handle, bytes(data), response))
-        self.callbacks[11](None, bytearray(b"\x02\x51\x00\x51\x03"))
+        answer = "0251005103" if data == fitshow.STATUS_QUESTION else "025002640a003c03"
+        self.callbacks[11](None, bytearray.fromhex(answer))
 
 
 @pytest.fixture
@@ -153,10 +189,10 @@ def client(monkeypatch):
     return FakeClient
 
 
-def test_the_real_link_writes_only_the_question_to_fff2(client, tmp_path):
+def test_the_real_link_writes_only_the_questions_to_fff2(client, tmp_path):
     code, entries = run(BleakStatusLink("addr"), tmp_path)
     assert code == 0
-    assert client.writes == [(12, bytes.fromhex("02515103"), False)]
+    assert client.writes == [(12, bytes.fromhex("02515103"), False), (12, bytes.fromhex("0250025203"), False)]
     assert entries[0]["simulated"] is False
 
 
@@ -199,4 +235,8 @@ def test_without_real_it_is_simulated(monkeypatch, extra, answer):
     ran = []
     monkeypatch.setattr(status_check, "run", lambda link, recordings: ran.append(link) or 0)
     assert cli.main(["fitshow-status", *extra]) == 0
-    assert ran[0].simulated and (ran[0].answer is not None) is answer
+    assert ran[0].simulated and (ran[0].answer is not None) is answer and (ran[0].range_answer is not None) is answer
+
+
+def test_the_prompt_names_both_questions():
+    assert "02 51 51 03" in cli.STATUS_CONDITIONS and "02 50 02 52 03" in cli.STATUS_CONDITIONS

@@ -3,7 +3,7 @@
 `scan` and `listen` never write to a treadmill characteristic: reading values
 and subscribing to notifications ask the device for nothing. `belt-test` sends
 commands, to a simulated treadmill unless `--real` is given and confirmed; they
-all go through `control.Controller`. `fitshow-status` can send one question and
+all go through `control.Controller`. `fitshow-status` can send two questions and
 no command, to a simulated treadmill unless `--real` is given and confirmed.
 """
 
@@ -40,22 +40,24 @@ _CONDITIONS = """\
 THIS WILL MOVE THE REAL BELT. Go on only if all of this is true:
   - You are standing beside the belt, not on it, and nobody else is on it.
   - The power plug is within arm's reach. {plug}
-  - You have compared the rows of ftms-bytes.md that were not seen on the device
-    with the official FTMS specification.
   - {speed}
-Ctrl-C stops the belt at any time. If the belt does not stop, pull the plug."""
+These commands have never been tried on this treadmill, and Stop may not work: no
+official document says what they do. Ctrl-C sends Stop at any time. If the belt does
+not stop, or moves when it should not, pull the plug. That also ends the app."""
 SAFETY_CONDITIONS = _CONDITIONS.format(
     plug="It is the only physical stop, and it\n    has not been tried on a moving belt yet.",
     speed=f"The speed is {ftms.MIN_KMH} km/h, unless Stop from this app has already worked once.",
 )
 LONG_SAFETY_CONDITIONS = _CONDITIONS.format(
     plug="It is the only physical stop.",
-    speed=f"Stop from this app has already worked on this belt at {ftms.MIN_KMH} km/h.",
+    speed=f"You ran the short belt test first, at {ftms.MIN_KMH} km/h, and its Stop worked.",
 )
 STATUS_CONFIRMATION = "the belt is clear"
 STATUS_CONDITIONS = f"""\
-This sends the REAL treadmill one question, {fitshow.STATUS_QUESTION.hex(" ")} ("what is your status?"),
-up to {status_check.TRIES} times. It is not a movement command, but nobody has tried it on this
+This sends the REAL treadmill two questions, each up to {status_check.TRIES} times:
+  {fitshow.STATUS_QUESTION.hex(" ")} ("what is your status?")
+  {fitshow.RANGE_QUESTION.hex(" ")} ("what is your speed range?")
+They are not movement commands, but nobody has tried the second one on this
 treadmill. Go on only if all of this is true:
   - Nobody is on the belt, and you are standing beside it.
   - The power plug is within arm's reach. It is the only way to stop the belt:
@@ -67,6 +69,10 @@ SIMULATED = {
     None: {},
     "countdown": {"countdown": 5},
     "ignores-speed": {"ignores_speed": True},
+    "mph": {"unit": fitshow.MPH},
+    "unclear-unit": {"range_answer": b"\x50\x02\x50\x05\x00"},
+    "no-unit": {"range_answer": None},
+    "too-fast": {"speed_factor": 1.6},
 }
 
 
@@ -300,7 +306,7 @@ def cmd_fitshow_status(args: argparse.Namespace) -> int:
         if args.name is not None or args.index is not None:
             print("--name and --index pick a real treadmill, so they need --real. Nothing was sent.")
             return 1
-        link = SimulatedFitShow(answer=None) if args.simulate == "silent" else SimulatedFitShow()
+        link = SimulatedFitShow(answer=None, range_answer=None) if args.simulate == "silent" else SimulatedFitShow()
         return status_check.run(link, args.recordings)
     if args.simulate is not None:
         print("--simulate picks a simulated treadmill, so it cannot be used with --real. Nothing was sent.")
@@ -353,12 +359,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_belt.add_argument("--speed", type=float, help="km/h, in steps of 0.1 (default 1.0)")
     p_belt.add_argument("--hold", type=float, help="seconds to hold the speed (default 20)")
     p_belt.add_argument(
-        "--long", action="store_true", help="the longer test: several speeds, pause and resume (about 75 s)"
+        "--long", action="store_true", help="the longer test: several speeds, pause and resume (about 90 s)"
     )
     p_belt.add_argument(
         "--simulate",
         choices=[name for name in SIMULATED if name],
-        help="a simulated treadmill that drops speeds during a start countdown, or ignores them",
+        help="a simulated treadmill that drops speeds during a start countdown, ignores them, "
+        "counts them in mph, gives no clear speed unit, or runs too fast",
     )
     p_belt.add_argument("--recordings", type=Path, default=Path("recordings"), help="folder for the recording")
     p_belt.add_argument("--real", action="store_true", help="move the REAL belt, after a typed confirmation")
@@ -369,7 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_belt.set_defaults(func=cmd_belt_test)
 
     p_status = sub.add_parser(
-        "fitshow-status", help="ask for the status on the FitShow channel, on a simulated treadmill"
+        "fitshow-status", help="ask for the status and speed range on the FitShow channel, on a simulated treadmill"
     )
     p_status.add_argument("--simulate", choices=["silent"], help="a simulated treadmill that never answers")
     p_status.add_argument("--recordings", type=Path, default=Path("recordings"), help="folder for the recording")

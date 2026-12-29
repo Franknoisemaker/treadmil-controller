@@ -1,13 +1,15 @@
-"""The FitShow protocol, as far as asking for the status needs it.
+"""The FitShow protocol: frames, questions, commands, states and the speed unit.
 
-Pure protocol code, no Bluetooth. The frame format and the status codes marked
-"prd" come from docs/prd.md, Appendix A; the question itself and the other codes
-are general knowledge of the protocol. None of it was seen on this treadmill yet.
-There is deliberately no command here that starts, stops or changes the belt.
+Pure protocol code, no Bluetooth. Every value comes from fitshow-bytes.md in the
+"Drive the treadmill" epic, which also says how far each one can be trusted. Which
+of these frames may be sent is decided elsewhere: `control.Controller` for the belt
+tests, and `status_check.StatusLink`, which offers no way to send a command.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from decimal import ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
 from functools import reduce
 from operator import xor
 
@@ -19,18 +21,26 @@ NOTIFY = "fff1"
 
 HEADER, FOOTER = 0x02, 0x03
 STATUS = 0x51
+RANGE = b"\x50\x02"
+SPEED = b"\x53\x02"  # followed by the speed and the incline, one byte each
+
+IDLE, ENDED, COUNTDOWN, RUNNING, STOPPED = 0x00, 0x01, 0x02, 0x03, 0x04
+ERROR, SAFETY_KEY, PAUSED = 0x05, 0x06, 0x0A
 
 STATES = {
-    0x00: "idle",
-    0x01: "ended",
-    0x02: "start countdown",  # prd
-    0x03: "running",  # prd
-    0x04: "stopped",  # prd
-    0x05: "error",
-    0x06: "stopped by the safety key",
+    IDLE: "idle",
+    ENDED: "ended",
+    COUNTDOWN: "start countdown",  # prd
+    RUNNING: "running",  # prd
+    STOPPED: "stopped",  # prd
+    ERROR: "error",
+    SAFETY_KEY: "stopped by the safety key",
     0x07: "study mode",
-    0x0A: "paused",  # prd
+    PAUSED: "paused",  # prd
 }
+
+
+# --- frames ------------------------------------------------------------------
 
 
 def encode_frame(payload: bytes) -> bytes:
@@ -45,15 +55,117 @@ def decode_frame(raw: bytes) -> bytes | None:
     return payload if reduce(xor, payload, 0) == raw[-2] else None
 
 
+# Questions: nothing moves.
 STATUS_QUESTION = encode_frame(bytes([STATUS]))  # 02 51 51 03
+RANGE_QUESTION = encode_frame(RANGE)  # 02 50 02 52 03
+QUESTIONS = {STATUS_QUESTION: "what is your status?", RANGE_QUESTION: "what is your speed range?"}
+
+# Commands.
+START = encode_frame(b"\x53\x01" + bytes(8))  # sport id, mode and the rest all zero; also resumes
+STOP = encode_frame(b"\x53\x03")
+PAUSE = encode_frame(b"\x53\x06")
+
+
+def target_speed(steps: int) -> bytes:
+    """A set-speed command; what one step is depends on the treadmill's `SpeedUnit`."""
+    return encode_frame(SPEED + bytes([steps, 0]))
+
+
+def target_steps(raw: bytes) -> int | None:
+    """The speed byte of a set-speed command without incline, or None for anything else."""
+    payload = decode_frame(raw)
+    if payload is None or len(payload) != 4 or payload[:2] != SPEED or payload[3] != 0:
+        return None
+    return payload[2]
+
+
+# --- states ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class State:
+    code: int
+    seconds_left: int | None = None  # of a start countdown
+
+    @property
+    def name(self) -> str:
+        return STATES.get(self.code, f"unknown state {self.code:02x}")
+
+    def __str__(self) -> str:
+        return self.name if self.seconds_left is None else f"{self.name}, {self.seconds_left} s left"
+
+
+def read_state(raw: bytes) -> State | None:
+    """The state in a status frame; None for anything else."""
+    payload = decode_frame(raw)
+    if payload is None or len(payload) < 2 or payload[0] != STATUS:
+        return None
+    seconds = payload[2] if payload[1] == COUNTDOWN and len(payload) > 2 else None
+    return State(payload[1], seconds)
 
 
 def read_status(raw: bytes) -> str | None:
     """The state in a status frame, in words; None for anything else."""
-    payload = decode_frame(raw)
-    if payload is None or len(payload) < 2 or payload[0] != STATUS:
+    state = read_state(raw)
+    return state.name if state else None
+
+
+# --- the speed unit ----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SpeedUnit:
+    """What one step of the speed byte means. Speeds are Decimal km/h, so nothing rounds."""
+
+    name: str
+    kmh_per_step: Decimal
+    lowest: int  # steps
+
+    def kmh(self, steps: int) -> Decimal:
+        return steps * self.kmh_per_step
+
+    def nearest_steps(self, kmh: Decimal) -> int:
+        """At most 255, the most a byte holds; the cap is enforced where commands are written."""
+        return min(255, int((kmh / self.kmh_per_step).quantize(Decimal(1), ROUND_HALF_EVEN)))
+
+    def steps_within(self, kmh: Decimal) -> int:
+        """The most steps that are not above `kmh`."""
+        return min(255, int((kmh / self.kmh_per_step).quantize(Decimal(1), ROUND_FLOOR)))
+
+
+KMH = SpeedUnit("km/h", Decimal("0.1"), 10)
+MPH = SpeedUnit("mph", Decimal("0.1609344"), 6)
+
+
+@dataclass(frozen=True)
+class SpeedRange:
+    highest: int
+    lowest: int
+    unit_byte: int  # its meaning is not documented, so it is shown but not used
+
+    @property
+    def unit(self) -> SpeedUnit | None:
+        """Told by the numbers, as this treadmill does 1.0 to 10.0 km/h; None when they fit neither."""
+        if 95 <= self.highest <= 105 and 8 <= self.lowest <= 12:
+            return KMH
+        if 60 <= self.highest <= 64 and 5 <= self.lowest <= 7:
+            return MPH
         return None
-    return STATES.get(payload[1], f"unknown state {payload[1]:02x}")
+
+
+def is_range(raw: bytes) -> bool:
+    """Whether this is meant as an answer to the range question, readable or not."""
+    return raw[1:3] == RANGE
+
+
+def read_range(raw: bytes) -> SpeedRange | None:
+    payload = decode_frame(raw)
+    if payload is None or len(payload) != 5 or payload[:2] != RANGE:
+        return None
+    return SpeedRange(*payload[2:])
+
+
+# --- channels ----------------------------------------------------------------
 
 
 def find_channels(services: list[Service]) -> tuple[Char, Char] | None:

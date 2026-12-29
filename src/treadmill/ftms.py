@@ -1,6 +1,7 @@
-"""The treadmill's Fitness Machine Service: command bytes and frame reading.
+"""The treadmill's Fitness Machine Service: speed limits and frame reading.
 
-Pure protocol code: bytes in, bytes and readings out, no Bluetooth. Every value
+Pure protocol code: bytes in, readings out, no Bluetooth. Only for reading: the
+treadmill refuses control over FTMS, so commands go over FitShow. Every value
 comes from ftms-bytes.md in the "Drive the treadmill" epic, which also says how
 far each one can be trusted. Numbers are little-endian; speeds are 0.01 km/h.
 """
@@ -14,31 +15,15 @@ from decimal import Decimal
 from treadmill.gatt import Char, Service, short_uuid
 
 SERVICE = "1826"
-CONTROL = "2ad9"  # commands are written here; answers come back as indications
 DATA = "2acd"  # speed, distance, time, about once a second
 TRAINING_STATUS = "2ad3"
 MACHINE_STATUS = "2ada"
-
-TAKE_CONTROL = b"\x00"
-START = b"\x07"
-STOP = b"\x08\x01"
-PAUSE = b"\x08\x02"
-SET_SPEED = 0x02  # followed by the speed as uint16
 
 MIN_KMH = 1.0
 MAX_KMH = 10.0
 MIN_UNITS = 100
 STEP_UNITS = 10  # the treadmill moves in 0.1 km/h steps
 UINT16_MAX = 0xFFFF
-
-SUCCESS = 0x01
-RESULTS = {
-    SUCCESS: "accepted",
-    0x02: "command not supported",
-    0x03: "invalid parameter",
-    0x04: "operation failed",
-    0x05: "control not permitted",
-}
 
 
 class LimitError(ValueError):
@@ -66,7 +51,7 @@ def speed_units(kmh: float) -> int:
     if units < MIN_UNITS:
         raise LimitError(f"The speed must be at least {MIN_KMH} km/h, not {kmh}")
     if units >= UINT16_MAX:
-        return UINT16_MAX  # absurd, but still encodable, so it reaches the cap
+        return UINT16_MAX  # absurd, but it still reaches the cap
     if units % STEP_UNITS:
         raise LimitError(f"The speed must be in steps of 0.1 km/h, not {kmh}")
     return int(units)
@@ -84,49 +69,6 @@ def check_hold(seconds: float) -> float:
     if _number(seconds, "The hold time") < 0:
         raise LimitError(f"The hold time cannot be negative, not {seconds}")
     return float(seconds)
-
-
-# --- commands ----------------------------------------------------------------
-
-
-def target_speed(units: int) -> bytes:
-    return bytes([SET_SPEED]) + units.to_bytes(2, "little")
-
-
-def target_units(data: bytes) -> int | None:
-    """The speed in a set-speed command, or None for anything else."""
-    if len(data) == 3 and data[0] == SET_SPEED:
-        return int.from_bytes(data[1:], "little")
-    return None
-
-
-def command_name(data: bytes) -> str | None:
-    """What a command is called, or None when it is not one of the five allowed."""
-    units = target_units(data)
-    if units is not None:
-        return f"set speed {units / 100:g} km/h"
-    return {TAKE_CONTROL: "take control", START: "start", STOP: "stop", PAUSE: "pause"}.get(data)
-
-
-@dataclass(frozen=True)
-class Answer:
-    code: int  # the first byte of the command being answered
-    result: int
-
-    @property
-    def accepted(self) -> bool:
-        return self.result == SUCCESS
-
-    @property
-    def meaning(self) -> str:
-        return RESULTS.get(self.result, f"unknown result {self.result:02x}")
-
-
-def read_answer(data: bytes) -> Answer | None:
-    """`80`, the command code, the result; None for anything else."""
-    if len(data) == 3 and data[0] == 0x80:
-        return Answer(code=data[1], result=data[2])
-    return None
 
 
 # --- frames ------------------------------------------------------------------
@@ -241,7 +183,7 @@ class Monitor:
 
 # --- channels ----------------------------------------------------------------
 
-_REQUIRED = {CONTROL: ("write", "indicate"), DATA: ("notify",)}
+_REQUIRED = {DATA: ("notify",)}
 _OPTIONAL = {TRAINING_STATUS: ("notify",), MACHINE_STATUS: ("notify",)}
 
 

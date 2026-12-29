@@ -1,4 +1,4 @@
-"""The belt test: take control, start, set a speed, hold it, stop.
+"""The belt test: start, set a speed, hold it, stop.
 
 The longer test asks for several speeds, then pauses and resumes. One flow for
 the simulated and the real treadmill; only the `Link` differs.
@@ -15,12 +15,15 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from treadmill import ftms
-from treadmill.control import Controller, Link, RunEnded, StopResult
+from treadmill import fitshow, ftms
+from treadmill.control import PULL_THE_PLUG, CannotStart, Controller, Link, RunEnded, StopResult
 from treadmill.recording import BackgroundWriter, Recorder, RecordingError
 
-PULL_THE_PLUG = "PULL THE POWER PLUG NOW. The app cannot confirm that the belt has stopped."
 NEVER_STARTED = "This app never started the belt. If it is moving anyway, pull the power plug."
+NEVER_ACTIVE = (
+    "the treadmill never reported a countdown, a running state or a speed above 0 after start, "
+    "so this shows neither that start works nor that Stop does"
+)
 CLOSE_TIMEOUT = 5.0
 LONG_SPEED, LONG_SLOWER_SPEED = 2.0, 1.5  # km/h
 LONG_HOLD = 15.0  # seconds; a start countdown should be over by then
@@ -55,17 +58,19 @@ def _stop_on_signals(controller: Controller) -> Iterator[None]:
 
 
 async def _prepare(link: Link, controller: Controller, say: Callable[[str], None]) -> None:
-    """Connect, check the channels and subscribe. Sends no command."""
+    """Connect, check the channels, subscribe and ask what must be known. Sends no command."""
     try:
         await link.connect(controller.on_drop)
     except Exception as e:
         raise CannotTest(f"could not connect: {type(e).__name__}: {e}") from e
     found, missing = ftms.find_channels(link.services)
+    if fitshow.find_channels(link.services) is None:
+        missing.append(f"the FitShow channels {fitshow.WRITE} and {fitshow.NOTIFY} in service {fitshow.SERVICE}")
     if missing:
         raise CannotTest(f"this device is missing what the test needs: {', '.join(missing)}")
-    for channel in (ftms.CONTROL, ftms.DATA, ftms.TRAINING_STATUS, ftms.MACHINE_STATUS):
-        required = channel in (ftms.CONTROL, ftms.DATA)
-        if channel not in found:
+    for channel in (fitshow.NOTIFY, ftms.DATA, ftms.TRAINING_STATUS, ftms.MACHINE_STATUS):
+        required = channel in (fitshow.NOTIFY, ftms.DATA)
+        if not required and channel not in found:
             say(f"This device has no {channel}; its state may stay unknown.")
             continue
         try:
@@ -75,6 +80,7 @@ async def _prepare(link: Link, controller: Controller, say: Callable[[str], None
             if required:
                 raise CannotTest(problem) from e
             say(f"Going on without it: {problem}")
+    await controller.learn()
 
 
 async def _close(link: Link, say: Callable[[str], None]) -> None:
@@ -90,14 +96,12 @@ async def _close(link: Link, say: Callable[[str], None]) -> None:
 class _Steps:
     """Announces the longer test's steps and marks each command with its step."""
 
-    TOTAL = 8
-    OWN_PAUSE = 6  # the step in which the app itself pauses
+    TOTAL = 7
 
     def __init__(self, controller_record: Callable[..., None], say: Callable[[str], None]) -> None:
         self._record, self._say = controller_record, say
         self._number = 0
         self._current = ""
-        self.on_pause: Callable[[], None] = lambda: None  # somebody paused at the treadmill
 
     def begin(self, title: str) -> None:
         self._number += 1
@@ -108,9 +112,6 @@ class _Steps:
     def record(self, kind: str, *args: object, **extra: object) -> None:
         if kind == "command":
             extra["step"] = self._current
-        elif kind == "notification" and args == (ftms.MACHINE_STATUS, b"\x02\x02"):
-            if self._number != self.OWN_PAUSE:
-                self.on_pause()  # first, so that a failing recording cannot prevent it
         self._record(kind, *args, **extra)
 
 
@@ -120,7 +121,6 @@ async def _hold(controller: Controller, hold: float, say: Callable[[str], None])
 
 
 async def _short_test(controller: Controller, speed: float, hold: float, say: Callable[[str], None]) -> None:
-    await controller.take_control()
     await controller.start()
     await controller.set_speed(speed)
     await _hold(controller, hold, say)
@@ -130,7 +130,6 @@ async def _long_test(controller: Controller, steps: _Steps, hold: float, say: Ca
     """Everything up to Stop, whose step has begun when this returns."""
     fast, slower = LONG_SPEED, LONG_SLOWER_SPEED
     for title, command, held in (
-        ("take control", controller.take_control, False),
         ("start", controller.start, False),
         (f"ask for {fast} km/h right after start", lambda: controller.set_speed(fast), True),
         (f"ask for {fast} km/h again", lambda: controller.set_speed(fast), True),
@@ -163,15 +162,6 @@ async def run_test(
     """
     steps = _Steps(record, say)
     controller = Controller(link, cap, record=steps.record if long else record, say=say, **timeouts)
-
-    def paused_by_hand() -> None:
-        # Before start it may only be the treadmill's resting state. After it, Stop
-        # at once, not before the next step: a start or resume that is sent again
-        # within its step would start the belt that somebody just paused.
-        if controller.start_attempted:
-            controller.request_stop(reason=f"the treadmill reports, without being asked: {ftms.PAUSED}")
-
-    steps.on_pause = paused_by_hand
     problem: str | None = "the app failed"
     code = 1
     with _stop_on_signals(controller):
@@ -183,7 +173,7 @@ async def run_test(
                 await _short_test(controller, speed, hold, say)
             controller.request_stop(reason="the test is complete")
             problem = None
-        except (RunEnded, CannotTest) as e:
+        except (RunEnded, CannotTest, CannotStart) as e:
             problem = str(e)
         except Exception as e:
             problem = f"{type(e).__name__}: {e}"
@@ -200,13 +190,23 @@ async def run_test(
                 controller.closed = True  # a link that would not close may still send
                 record(
                     "end",
-                    outcome=problem or ("completed" if code == 0 else "Stop was not confirmed"),
+                    outcome=problem or _outcome(controller, stop),
                     stop="not sent" if stop is None else stop.detail,
                     stop_confirmed=bool(stop and stop.confirmed),
                     exit=code,
+                    stop_trouble=controller.stop_trouble or None,
+                    unit=controller.unit.name if controller.unit else None,
+                    fitshow_state=str(controller.state) if controller.state else None,
                     **controller.monitor.readings(),
                 )
     return code
+
+
+def _outcome(controller: Controller, stop: StopResult | None) -> str:
+    """How a test that ran to its end went."""
+    if controller.stop_trouble or not (stop and stop.confirmed):
+        return controller.stop_trouble or "Stop was not confirmed"
+    return "completed" if controller.was_active else NEVER_ACTIVE
 
 
 def _report(
@@ -215,14 +215,20 @@ def _report(
     if problem:
         say(f"The belt test ended early: {problem}.")
     if stop is None:
-        say("No Stop was needed: the belt was never started." if not controller.start_attempted else PULL_THE_PLUG)
+        say(PULL_THE_PLUG if controller.start_attempted else NEVER_STARTED)
         return 1
     if not stop.confirmed:
         say(f"{stop.detail}.")
-        say(PULL_THE_PLUG if controller.start_attempted else NEVER_STARTED)
+        say(PULL_THE_PLUG)
         return 1
     say(f"Stopped: {stop.detail}.")
+    if controller.stop_trouble:
+        say(f"But this counts as a failure: {controller.stop_trouble}.")
+        return 1
     if problem is None:
+        if not controller.was_active:
+            say(f"But this counts as a failure: {NEVER_ACTIVE}.")
+            return 1
         say("The belt test is complete.")
     return 0 if problem is None or controller.stopped_by_owner else 1
 

@@ -1,4 +1,4 @@
-"""Command bytes, limits and frame reading, against literals from ftms-bytes.md."""
+"""Limits and frame reading, against literals from ftms-bytes.md."""
 
 import re
 from pathlib import Path
@@ -15,22 +15,13 @@ def h(text):
     return bytes.fromhex(text)
 
 
-def test_command_bytes():
-    assert ftms.TAKE_CONTROL == h("00")
-    assert ftms.START == h("07")
-    assert ftms.STOP == h("08 01")
-    assert ftms.PAUSE == h("08 02")
-    assert ftms.target_speed(ftms.speed_units(1.0)) == h("02 64 00")
-    assert ftms.target_speed(ftms.speed_units(10.0)) == h("02 e8 03")
-
-
 def test_every_tenth_converts_exactly():
     for tenths in range(10, 101):
         assert ftms.speed_units(tenths / 10) == tenths * 10  # 2.3 * 100 as a float gives 229.99...
 
 
 @pytest.mark.parametrize("kmh", [655.35, 1000, 1e300, 10**400])
-def test_absurd_speed_is_still_encodable(kmh):
+def test_absurd_speed_still_reaches_the_cap(kmh):
     assert ftms.speed_units(kmh) == 65535
 
 
@@ -54,35 +45,6 @@ def test_cap_between_steps_rounds_down():
 def test_bad_hold(hold):
     with pytest.raises(ftms.LimitError):
         ftms.check_hold(hold)
-
-
-def test_only_five_commands_have_names():
-    assert [ftms.command_name(h(x)) for x in ("00", "07", "02 64 00", "08 01", "08 02")] == [
-        "take control", "start", "set speed 1 km/h", "stop", "pause",
-    ]
-    for other in ("", "01", "02", "02 64", "03 0a 00", "08", "08 03", "07 00", "02 64 00 00"):
-        assert ftms.command_name(h(other)) is None
-
-
-@pytest.mark.parametrize(
-    "raw, accepted, meaning",
-    [
-        ("80 00 01", True, "accepted"),
-        ("80 00 02", False, "command not supported"),
-        ("80 00 03", False, "invalid parameter"),
-        ("80 00 04", False, "operation failed"),
-        ("80 00 05", False, "control not permitted"),
-        ("80 00 09", False, "unknown result 09"),
-    ],
-)
-def test_answers(raw, accepted, meaning):
-    answer = ftms.read_answer(h(raw))
-    assert (answer.code, answer.accepted, answer.meaning) == (0, accepted, meaning)
-
-
-@pytest.mark.parametrize("raw", ["", "80", "80 00", "81 00 01", "80 00 01 00"])
-def test_not_an_answer(raw):
-    assert ftms.read_answer(h(raw)) is None
 
 
 def test_idle_capture():
@@ -144,14 +106,11 @@ def test_unknown_state_frames_change_nothing(channel, raw):
 
 
 def test_channels_must_be_inside_the_ftms_service_with_the_right_properties():
-    control = Char(full_uuid("2ad9"), ("write", "indicate"), 7)
     data = Char(full_uuid("2acd"), ("notify",), 8)
-    found, missing = ftms.find_channels([Service(full_uuid("1826"), (control, data))])
-    assert found == {"2ad9": control, "2acd": data} and missing == []
+    found, missing = ftms.find_channels([Service(full_uuid("1826"), (data,))])
+    assert found == {"2acd": data} and missing == []
 
-    _, missing = ftms.find_channels([Service(full_uuid("fff0"), (control, data))])
-    assert len(missing) == 3 and "1826" in missing[0]
-    _, missing = ftms.find_channels(
-        [Service(full_uuid("1826"), (Char(full_uuid("2ad9"), ("write",)), Char(full_uuid("2acd"), ("read",))))]
-    )
-    assert ["2ad9" in missing[0], "2acd" in missing[1]] == [True, True]
+    _, missing = ftms.find_channels([Service(full_uuid("fff0"), (data,))])
+    assert len(missing) == 2 and "1826" in missing[0]
+    _, missing = ftms.find_channels([Service(full_uuid("1826"), (Char(full_uuid("2acd"), ("read",)),))])
+    assert len(missing) == 1 and "2acd" in missing[0]
