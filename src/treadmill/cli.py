@@ -1,9 +1,10 @@
-"""Command line: `treadmill scan`, `treadmill listen` and `treadmill belt-test`.
+"""Command line: `treadmill scan`, `listen`, `belt-test` and `fitshow-status`.
 
 `scan` and `listen` never write to a treadmill characteristic: reading values
 and subscribing to notifications ask the device for nothing. `belt-test` sends
 commands, to a simulated treadmill unless `--real` is given and confirmed; they
-all go through `control.Controller`.
+all go through `control.Controller`. `fitshow-status` can send one question and
+no command, to a simulated treadmill unless `--real` is given and confirmed.
 """
 
 from __future__ import annotations
@@ -15,8 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from treadmill import belt_test, ftms
-from treadmill.ble import BleakLink
+from treadmill import belt_test, fitshow, ftms, status_check
+from treadmill.ble import BleakLink, BleakStatusLink
 from treadmill.config import DEFAULT_PATH, Config, ConfigError, load_config, load_speed_cap
 from treadmill.devices import DEFAULT_PREFIXES, Device, format_device_list, is_treadmill_name, scan, select_device
 from treadmill.gatt import (
@@ -30,7 +31,7 @@ from treadmill.gatt import (
     short_uuid,
     subscribable_chars,
 )
-from treadmill.simulator import SimulatedTreadmill
+from treadmill.simulator import SimulatedFitShow, SimulatedTreadmill
 
 NOT_FOUND = "No matching device found."
 CLOSE_OTHER_APPS = "Close FitShow, Kinomap and any other app using the treadmill's Bluetooth first."
@@ -51,6 +52,15 @@ LONG_SAFETY_CONDITIONS = _CONDITIONS.format(
     plug="It is the only physical stop.",
     speed=f"Stop from this app has already worked on this belt at {ftms.MIN_KMH} km/h.",
 )
+STATUS_CONFIRMATION = "the belt is clear"
+STATUS_CONDITIONS = f"""\
+This sends the REAL treadmill one question, {fitshow.STATUS_QUESTION.hex(" ")} ("what is your status?"),
+up to {status_check.TRIES} times. It is not a movement command, but nobody has tried it on this
+treadmill. Go on only if all of this is true:
+  - Nobody is on the belt, and you are standing beside it.
+  - The power plug is within arm's reach. It is the only way to stop the belt:
+    this check cannot stop it.
+If the belt moves, pull the plug."""
 DEFAULT_SPEED, DEFAULT_HOLD = 1.0, 20.0
 # What --simulate can make the simulated treadmill do, and how.
 SIMULATED = {
@@ -282,6 +292,44 @@ def cmd_belt_test(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_fitshow_status(args: argparse.Namespace) -> int:
+    config = _load(args.config)
+    if config is None:
+        return 1
+    if not args.real:
+        if args.name is not None or args.index is not None:
+            print("--name and --index pick a real treadmill, so they need --real. Nothing was sent.")
+            return 1
+        link = SimulatedFitShow(answer=None) if args.simulate == "silent" else SimulatedFitShow()
+        return status_check.run(link, args.recordings)
+    if args.simulate is not None:
+        print("--simulate picks a simulated treadmill, so it cannot be used with --real. Nothing was sent.")
+        return 1
+    if not _at_a_terminal():
+        print("--real needs a person at an interactive terminal. Nothing was sent.")
+        return 1
+    try:
+        print(CLOSE_OTHER_APPS)
+        prefixes = _prefixes(config)
+        devices = asyncio.run(scan(args.timeout, prefixes))
+        _print_scan(devices, prefixes)
+        device = choose_device(devices, args.index, args.name, prefixes=prefixes)
+        if device is None:
+            print(NOT_FOUND)
+            return 1
+        print()
+        print(STATUS_CONDITIONS)
+        print(f"Treadmill: {device.name or '(no name)'} ({device.address}).")
+        confirmed = input(f'Type "{STATUS_CONFIRMATION}" to go on: ') == STATUS_CONFIRMATION
+    except (EOFError, KeyboardInterrupt):
+        print()
+        confirmed = False
+    if not confirmed:
+        print("Not confirmed. Did not connect; nothing was sent.")
+        return 1
+    return status_check.run(BleakStatusLink(device.address), args.recordings)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="treadmill", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -319,6 +367,18 @@ def build_parser() -> argparse.ArgumentParser:
     pick.add_argument("--name", help="with --real: pick by exact name, e.g. LJJ-071B9F")
     common(p_belt)
     p_belt.set_defaults(func=cmd_belt_test)
+
+    p_status = sub.add_parser(
+        "fitshow-status", help="ask for the status on the FitShow channel, on a simulated treadmill"
+    )
+    p_status.add_argument("--simulate", choices=["silent"], help="a simulated treadmill that never answers")
+    p_status.add_argument("--recordings", type=Path, default=Path("recordings"), help="folder for the recording")
+    p_status.add_argument("--real", action="store_true", help="ask the REAL treadmill, after a typed confirmation")
+    pick = p_status.add_mutually_exclusive_group()
+    pick.add_argument("--index", type=int, help="with --real: pick by index in the list this scan prints")
+    pick.add_argument("--name", help="with --real: pick by exact name, e.g. LJJ-071B9F")
+    common(p_status)
+    p_status.set_defaults(func=cmd_fitshow_status)
     return parser
 
 

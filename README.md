@@ -112,6 +112,23 @@ step 6 from its own: step 7 then starts the belt again.
 belt**. Pick the device with `--name` or `--index`, or at the prompt. The app shows the
 safety conditions and connects only after you type the exact confirmation text.
 
+## FitShow status check
+
+On 2026-12-28 the treadmill refused control over FTMS (docs/hardware/fs-9f1b07.md). This
+check finds out whether its other channel, FitShow's own, answers at all:
+
+```sh
+uv run treadmill fitshow-status                    # rehearse on a simulated treadmill
+uv run treadmill fitshow-status --simulate silent  # one that never answers
+uv run treadmill fitshow-status --real             # ask the real one, after a typed confirmation
+```
+
+It asks "what is your status?" (`02 51 51 03`) up to three times and records everything the
+treadmill sends. It has no command that starts, stops or changes the belt, so **it cannot
+stop the belt either**: keep the plug within reach. It does not ask if the belt already
+moves or its speed is not reported. Ctrl-C ends the check. The exit code is 0 only when a
+status came back and the belt stayed still.
+
 ## Hardware notes
 
 What this unit actually exposes is recorded in

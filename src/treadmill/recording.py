@@ -53,9 +53,9 @@ def _line(kind: str, fields: dict[str, object]) -> str:
 
 
 class Recorder:
-    def __init__(self, directory: Path, simulated: bool, **about: object) -> None:
+    def __init__(self, directory: Path, simulated: bool, *, prefix: str = "belt-test", **about: object) -> None:
         """Create a new file and write its first line, or raise RecordingError."""
-        stem = f"belt-test-{datetime.now():%Y-%m-%d-%H%M%S}-{'simulated' if simulated else 'real'}"
+        stem = f"{prefix}-{datetime.now():%Y-%m-%d-%H%M%S}-{'simulated' if simulated else 'real'}"
         try:
             directory.mkdir(parents=True, exist_ok=True)
             n = 1

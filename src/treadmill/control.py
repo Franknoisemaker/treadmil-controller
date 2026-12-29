@@ -1,4 +1,4 @@
-"""The safety core: the one place that writes to the treadmill, and Stop.
+"""The safety core: the one place that commands the treadmill, and Stop.
 
 `Controller._write` is the only caller of `link.write`. It enforces the speed
 cap on the bytes themselves and lets nothing but Stop through once the run has

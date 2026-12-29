@@ -9,8 +9,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Collection, Mapping
 
-from treadmill import ftms
-from treadmill.gatt import Char, Service, full_uuid
+from treadmill import fitshow, ftms
+from treadmill.gatt import Char, Service, full_uuid, short_uuid
 
 SPEED = b"\x02"
 
@@ -184,3 +184,67 @@ class SimulatedTreadmill:
             + bytes(6)  # energy and heart rate: not simulated
             + self.elapsed.to_bytes(2, "little")
         )
+
+
+class SimulatedFitShow:
+    """Only what the status check needs: an idle treadmill with a FitShow channel."""
+
+    simulated = True
+
+    def __init__(
+        self,
+        *,
+        answer: bytes | None = fitshow.encode_frame(b"\x51\x00"),  # None: never answers
+        tick: float = 1.0,  # seconds between data frames
+        speed: int = 0,  # 0.01 km/h, from the beginning
+        moves_when_asked: bool = False,
+        drops_when_asked: bool = False,
+        services: list[Service] | None = None,
+    ) -> None:
+        self.answer, self.tick, self.speed = answer, tick, speed
+        self.moves_when_asked, self.drops_when_asked = moves_when_asked, drops_when_asked
+        self.services = services if services is not None else [
+            Service(
+                full_uuid(fitshow.SERVICE),
+                (
+                    Char(full_uuid(fitshow.NOTIFY), ("notify",), 1),
+                    Char(full_uuid(fitshow.WRITE), ("write-without-response",), 2),
+                ),
+            ),
+            Service(full_uuid(ftms.SERVICE), (Char(full_uuid(ftms.DATA), ("notify",), 3),)),
+        ]
+        self.questions = 0
+        self.connected = False
+        self._subscribers: dict[str, Callable[[bytes], None]] = {}
+        self._on_drop: Callable[[], None] = lambda: None
+        self._ticker: asyncio.Task | None = None
+
+    async def connect(self, on_drop: Callable[[], None]) -> None:
+        self._on_drop, self.connected = on_drop, True
+        self._ticker = asyncio.create_task(self._run())
+
+    async def subscribe(self, char: Char, on_data: Callable[[bytes], None]) -> None:
+        self._subscribers[short_uuid(char.uuid)] = on_data
+
+    async def ask_status(self) -> None:
+        self.questions += 1
+        if self.drops_when_asked:
+            self._on_drop()
+        if self.moves_when_asked:
+            self.speed = 100
+        if self.answer is not None:
+            self.send(fitshow.NOTIFY, self.answer)
+
+    def send(self, channel: str, data: bytes) -> None:
+        if channel in self._subscribers:
+            self._subscribers[channel](data)
+
+    async def close(self) -> None:
+        self.connected = False
+        if self._ticker:
+            self._ticker.cancel()
+
+    async def _run(self) -> None:
+        while True:
+            await asyncio.sleep(self.tick)
+            self.send(ftms.DATA, b"\x84\x05" + self.speed.to_bytes(2, "little") + bytes(11))
