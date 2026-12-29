@@ -17,7 +17,7 @@ risk: high
 
 ## Description
 
-A from-scratch macOS desktop app that drives the owner's `FS-9f1b07` treadmill (advertised as `LJJ-071B9F`) over the standard Bluetooth Fitness Machine Service (FTMS): connect, start, stop, pause and speed, with live telemetry and a per-session CSV log. It replaces the lost vendor app. The treadmill has no console and no incline. Built from the initiative PRD and the hardware record.
+A from-scratch macOS desktop app that drives the owner's `FS-9f1b07` treadmill (advertised as `LJJ-071B9F`) over Bluetooth, with commands on its FitShow channel and readings over the standard Fitness Machine Service (FTMS): connect, start, stop, pause and speed, with live telemetry and a per-session CSV log. It replaces the lost vendor app. The treadmill has no console and no incline. Built from the initiative PRD and the hardware record.
 
 ## Outcome
 
@@ -26,7 +26,7 @@ The treadmill's owner changes speed from their Mac and the changes stick (OKR-1)
 ## Requirements
 
 - R1 (E01): The owner finds, connects to and holds a connection to `FS-9f1b07` and sees its live raw frames; the real GATT layout, the reported speed limits and the lack of incline (OQ-1, OQ-3, OQ-4) are recorded in the project.
-- R2 (E02): The owner starts, stops, pauses and changes speed from the app over FTMS; a speed set from the app visibly changes the running belt; emergency stop and manual reconnect work.
+- R2 (E02): The owner starts, stops, pauses and changes speed from the app over the FitShow channel; a speed set from the app visibly changes the running belt; emergency stop and manual reconnect work.
 - R3 (E03): The owner runs a full workout from a desktop window with live telemetry, and each session leaves a CSV log.
 
 ## Constraints
@@ -34,7 +34,7 @@ The treadmill's owner changes speed from their Mac and the changes stick (OKR-1)
 - C1 (INV-1): No speed above 10.0 km/h, the device's reported maximum, or the owner's lower setting is ever sent, enforced at the single write point.
 - C2 (INV-2): Stop is reachable from any state and bypasses the start-speed gate and any queue, within OKR-2 Passable (< 500 ms).
 - C3 (INV-3): Retired 2026-12-27; the treadmill has no incline. The id is not reused.
-- C4 (INV-4): The treadmill protocol is implemented from the published FTMS specification and documented facts only; no QDomyos-Zwift (GPLv3) code is copied.
+- C4 (INV-4): The treadmill protocol is implemented from the published FTMS specification and documented facts about FitShow only; no QDomyos-Zwift (GPLv3) code is copied.
 
 ## Done when
 
@@ -56,12 +56,13 @@ The treadmill's owner changes speed from their Mac and the changes stick (OKR-1)
 
 - prd — _bmad-output/initiative-treadmill-ble-control/prd-treadmill-ble-control/prd-treadmill-ble-control.md, sections OKRs, Invariants, Shared nouns and seams, Journeys, Epic map
 - hardware — docs/hardware/fs-9f1b07.md, Channels, Limits and features
-- prd — docs/prd.md, the original PRD; its Appendix A (FitShow) is no longer the protocol reference
+- prd — docs/prd.md, the original PRD; its Appendix A is the reference for FitShow commands
 
 ## Notes
 
 - Assumption: The initiative closes when OKR-1..OKR-3 each read at least Passable in the session log; Good and Excellent remain targets.
-- Open question: OQ-2 (do FTMS signals match the belt), OQ-5 (does FTMS control work) and the rest of OQ-6 (what the belt does when Bluetooth drops); E02's belt test settles them and the rest of E02 waits.
+- Open question: OQ-2 (do FTMS signals match the belt), OQ-5 (does the belt obey; over FTMS it does not, FitShow is untested) and the rest of OQ-6 (what the belt does when Bluetooth drops); E02's belt test settles them and the rest of E02 waits.
 - Decision: 2026-12-01 — epic split adopted verbatim from the PRD epic map (E01..E03).
 - Decision: 2026-12-27 — replanned after story 1.1's hardware findings: FTMS only, no incline, speed cap 10.0 km/h, physical stop is the power plug. See the PRD's Decisions.
+- Decision: 2026-12-28 — control moves from FTMS to FitShow after the real treadmill refused FTMS control; see epic-drive-the-treadmill. This replaces "FTMS only" above.
 - Decision: 2026-12-01 — no architecture spine (Winston) and no UX system (Sally) for now; personal stakes.

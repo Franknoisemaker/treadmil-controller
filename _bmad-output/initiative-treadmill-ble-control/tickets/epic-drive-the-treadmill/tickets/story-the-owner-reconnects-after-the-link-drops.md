@@ -37,7 +37,7 @@ Without a connection the app cannot stop the belt, so a dropped link must never 
 4. **The owner reconnects without restarting** (R7)
    **Given** a dropped connection
    **When** the owner asks to reconnect and the treadmill is reachable
-   **Then** the app connects to the same treadmill, takes control again, and shows live readings and the state the treadmill reports
+   **Then** the app connects to the same treadmill, can command it again, and shows live readings and the state the treadmill reports
    **And** speed changes, pause and Stop work as before
 
 5. **Nothing old is sent** (R7)
@@ -66,7 +66,7 @@ Without a connection the app cannot stop the belt, so a dropped link must never 
 ## References
 
 - parent — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/epic-drive-the-treadmill.md, Requirements R7 and R8, Constraints C1 and C4
-- spike — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/tickets/spike-does-the-belt-obey-ftms-commands-and-do-its-signals-match.md, Acceptance Criterion 6
+- spike — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/tickets/spike-does-the-belt-obey-fitshow-commands-and-do-its-signals-match.md, Acceptance Criterion 6
 - prd — _bmad-output/initiative-treadmill-ble-control/prd-treadmill-ble-control/prd-treadmill-ble-control.md, Journeys UJ-3, OKR-3, Risks
 - prd — docs/prd.md, Story 3.3
 

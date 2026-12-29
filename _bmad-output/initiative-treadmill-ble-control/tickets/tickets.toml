@@ -11,7 +11,7 @@ covers = ["R1"]
 id = 2
 slug = "epic-drive-the-treadmill"
 title = "Drive the treadmill"
-description = "The owner starts, stops, pauses and changes speed from the app over FTMS; a speed set from the app visibly changes the running belt."
+description = "The owner starts, stops, pauses and changes speed from the app over the FitShow channel; a speed set from the app visibly changes the running belt."
 covers = ["R2"]
 after = [{ epic = 1, needs = "the connection, and the recorded FTMS channels and speed limits" }]
 

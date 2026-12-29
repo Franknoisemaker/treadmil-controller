@@ -92,9 +92,10 @@ The belt test follows a fixed script. Here the owner drives: start, change speed
 
 - parent — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/epic-drive-the-treadmill.md, Requirements R1, R3, R4, R6, R8, Constraints C1–C4
 - companion — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/ftms-bytes.md
-- spike — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/tickets/spike-does-the-belt-obey-ftms-commands-and-do-its-signals-match.md, Acceptance Criteria 2–5
+- companion — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/fitshow-bytes.md
+- spike — _bmad-output/initiative-treadmill-ble-control/tickets/epic-drive-the-treadmill/tickets/spike-does-the-belt-obey-fitshow-commands-and-do-its-signals-match.md, Acceptance Criteria 2–5
 - prd — _bmad-output/initiative-treadmill-ble-control/prd-treadmill-ble-control/prd-treadmill-ble-control.md, OKRs, Journeys UJ-1 and UJ-2
-- prd — docs/prd.md, Stories 2.4 and 3.2 (FitShow and incline details no longer apply)
+- prd — docs/prd.md, Stories 2.4 and 3.2 (incline details no longer apply)
 
 ## Notes
 
@@ -107,3 +108,4 @@ The belt test follows a fixed script. Here the owner drives: start, change speed
 - High risk: a late or lost Stop would happen with someone on the belt. Extra check: after the build, the owner makes one real run, beside the belt, before anyone walks on it.
 - From 2.1: a write that timed out can leave an entry that takes the answer to a later command with the same code (set speed; pause and stop). 2.5 settles it; criterion 7 keeps it settled when commands are retried.
 - From 2.5: after one lost write, every later command with the same code is answered in doubt, so it waits the full answer time (3 s) and is sent twice, until the run ends. Harmless in the belt test, but it would slow every speed change in a live run.
+- Decision: 2026-12-28 — commands go over FitShow (2.6). The two notes above describe FTMS answers; check criteria 7 and 8 against the FitShow answers 2.2 records before this story is approved.
