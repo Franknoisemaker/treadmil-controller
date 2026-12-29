@@ -1,0 +1,4 @@
+{"kind": "run", "t": "2026-12-28T21:02:14.392-06:00", "simulated": false, "speed_kmh": 1.0, "hold_s": 60.0, "cap_kmh": 10.0}
+{"kind": "command", "t": "2026-12-28T21:02:15.217-06:00", "channel": "2ad9", "bytes": "00"}
+{"kind": "answer", "t": "2026-12-28T21:02:15.261-06:00", "channel": "2ad9", "bytes": "80 00 05"}
+{"kind": "end", "t": "2026-12-28T21:02:15.264-06:00", "outcome": "the command 'take control' was refused: control not permitted", "stop": "not sent", "stop_confirmed": false, "exit": 1, "speed_kmh": null, "distance_m": null, "elapsed_s": null, "state": "unknown"}

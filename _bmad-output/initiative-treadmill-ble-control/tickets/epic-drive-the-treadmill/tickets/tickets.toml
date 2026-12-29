@@ -47,7 +47,6 @@ after = [6]
 hitl = true
 risk = "high"
 refine = true
-notes = ["From 2.1: Stop counts as confirmed at the first report of speed 0 after it is accepted. If this treadmill has a start countdown, also press Ctrl-C right after start and watch whether the belt still begins to move."]
 
 [[entry]]
 id = 3

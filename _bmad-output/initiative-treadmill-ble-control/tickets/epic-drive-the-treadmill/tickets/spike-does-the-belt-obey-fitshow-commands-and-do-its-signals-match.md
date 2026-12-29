@@ -5,7 +5,7 @@ title: "Does the belt obey FitShow commands, and do its signals match?"
 parent: epic-drive-the-treadmill
 covers: [R5]
 after: [6]
-refined: false
+refined: true
 hitl: true
 risk: high
 ---
@@ -20,13 +20,20 @@ The treadmill refused control over FTMS on 2026-12-28 but answers on its FitShow
 
 The owner does every run, beside the belt, with nobody on it and the power plug within arm's reach. Film each run with the belt and the terminal both in view.
 
-1. **Prepare.** Run the FitShow status check on the real treadmill: it must report idle and a speed range with a clear unit. If it does not, stop here. Read through one recorded rehearsal of each test, the short one and the longer one, made after 2.6. Know which breaker cuts the treadmill's socket. Close every other app that uses the treadmill's Bluetooth.
-2. **Plug run, 1.0 km/h, 60 s hold.** Once the belt moves, pull the plug. The app should report the lost connection and exit with an error; that is expected here. Plug the treadmill back in and check that the belt stays still.
-3. **Stop run, 1.0 km/h, 20 s hold.** Let the test finish by itself.
-4. **Early Stop run, 1.0 km/h.** Press Ctrl-C as soon as start has been sent. Watch for 30 s whether the belt still begins to move.
-5. **Lost-link run, 1.0 km/h, 120 s hold.** Once the belt moves, turn the Mac's Bluetooth off. Watch the belt for 60 s. If it is still moving, turn Bluetooth on, run `listen` for 10 s to see whether the treadmill accepts a connection and what it reports, then pull the plug.
-6. **Speed and pause run.** Only after step 3 worked twice. Run the longer test: 2.0 km/h right after start and again 15 s later, then 1.5, pause, resume and stop.
-7. **Record.** Copy the recordings to `docs/hardware/captures/` and write the answers in `docs/hardware/fs-9f1b07.md`.
+1. **Prepare.**
+   - Read through one recorded rehearsal of each test, made after 2.6: `belt-test` and `belt-test --long`.
+   - Know which breaker cuts the treadmill's socket.
+   - Close every other app that uses the treadmill's Bluetooth. Have a way to use the Mac without Bluetooth, for run 5.
+   - Stick a strip of tape across the belt and measure the belt's full loop length.
+   - Run `fitshow-status --real`. It must report idle and a clear speed unit. If it does not, stop here.
+2. **Plug run:** `belt-test --real --hold 60`. Once the belt moves, pull the plug. The app should report the lost connection and exit with an error; that is expected here. Plug the treadmill back in and check that the belt stays still.
+3. **Stop run, twice:** `belt-test --real --hold 60`. Let the test finish by itself. On the film, count how often the tape passes in the 60 s: loop length times passes should be about 17 m at 1.0 km/h. About 27 m means the unit is wrong: go no further.
+4. **Early Stop run:** `belt-test --real`. Press Ctrl-C as soon as start has been sent. Watch for 30 s whether the belt still begins to move.
+5. **Lost-link run:** `belt-test --real --hold 120`. Once the belt moves, turn the Mac's Bluetooth off. Check that the app reports the lost connection and ends by itself. Watch the belt for 60 s. If it is still moving, turn Bluetooth on, run `listen` for 10 s to see whether the treadmill accepts a connection and what it reports, then pull the plug.
+6. **Speed and pause run:** `belt-test --real --long`. Only after both Stop runs worked and the speed was right.
+7. **Record.** Copy the recordings to `docs/hardware/captures/` and write the answers in `docs/hardware/fs-9f1b07.md`. Correct what the README and the app's safety texts say was never tried on this treadmill.
+
+Every command starts with `uv run treadmill`. Pick the treadmill at the prompt: its name varies (`LJJ-071B9F` or `FS-9F1B07`), so check that its address is the one in the hardware record.
 
 Stop the session if the belt does not obey start or Stop, or if the plug does not stop it (then use the breaker). Bring the control path back to the owner; do not try other command bytes at the treadmill.
 
@@ -50,11 +57,10 @@ Time box: two sittings. A question still open after that is recorded as open, wi
    Verify: in fitshow-bytes.md and ftms-bytes.md, every row seen in these runs is marked **device**, and any wrong row is corrected.
 8. **The evidence is kept**
    Verify: each run's recording is in `docs/hardware/captures/`, marked as a real run.
-9. **The owner accepts the answers**
-   Verify: a dated `Decision:` line in this spike's Notes says whether the epic goes on over FitShow.
-
-10. **The speed unit is right**
-   Verify: the record compares the speed asked for, the speed reported over FTMS and the belt on film at 1.0 km/h, before any higher speed is sent.
+9. **The speed unit is right**
+   Verify: the record compares, at 1.0 km/h, the speed asked for, the speed reported over FTMS and the speed worked out from the tape on film, before any higher speed is sent.
+10. **The owner accepts the answers**
+    Verify: a dated `Decision:` line in this spike's Notes says whether the epic goes on over FitShow.
 
 ## References
 
@@ -70,10 +76,13 @@ Time box: two sittings. A question still open after that is recorded as open, wi
 
 - Decision: 2026-12-28 — the owner agreed to try the plug first, at 1.0 km/h, with the app's Stop as its backup. This settles the plug question in epic C5.
 - Decision: 2026-12-28 — a longer rehearsal (2.5) comes first, because the short belt test cannot do step 6.
-- High risk: this is the first time an app moves this belt. Extra check: the Stop run is repeated once and must give the same result before step 6.
-- From 2.1: Stop counts as confirmed at the first report of speed 0 after it is accepted. During a countdown that could be too early; step 4 checks it.
+- High risk: this is the first time an app moves this belt. Extra check: the two Stop runs must give the same result before step 6.
+- From 2.6: Stop counts as confirmed only when speed is 0 and the state is a resting one, and the app then watches for 10 s more. Step 4 checks this against the real belt.
+- Decision: 2026-12-28 — the time box of two sittings starts anew, because the belt never moved in the first one (owner).
+- Decision: 2026-12-28 — the treadmill has no safety key; the plug is the only physical stop (owner).
+- Decision: 2026-12-28 — the owner approved this ticket, rewritten for FitShow.
 - From 2.5: the longer test is 'belt-test --real --long'. If it ends at the pause with 'reports, without being asked: stopped', this treadmill signals a pause as a stop (2ada 02 01 or 03): record that as its pause signal; the app must then learn it before resume can be tested.
-- Result so far: 2026-12-28 — the treadmill refused "take control" in all three runs (`80 00 05`), so start was never sent. See docs/hardware/fs-9f1b07.md.
+- Result so far: 2026-12-28 — the treadmill refused "take control" in all four runs (`80 00 05`), so start was never sent. See docs/hardware/fs-9f1b07.md.
 - Decision: 2026-12-28 — the owner agreed to a status check on the FitShow channel (`treadmill fitshow-status`). It asks one question and sends no command. It answered; see the result below.
 - Result: 2026-12-28 — the FitShow channel answers the status question with "idle" (`02 51 00 51 03`). Control over it is untested.
 - Decision: 2026-12-28 — the owner chose to control the belt over FitShow. 2.6 builds and rehearses that first; this spike was rewritten for it and waits for the owner's approval again.
