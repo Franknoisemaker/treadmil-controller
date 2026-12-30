@@ -37,13 +37,25 @@ risk = "high"
 refine = true
 
 [[entry]]
+id = 7
+type = "story"
+title = "Stop cannot start the belt again"
+description = "On the real treadmill, repeated Stops were followed by a reported new start, and the reported speed turned out to be the requested one. The app now repeats Stop only when it is needed, and says 'stopped' only from signals that mean it."
+verify = "With no treadmill present, pytest and a rehearsal against a simulated treadmill that restarts on repeated Stops, like the 2026-12-30 recording, show one Stop, no restart, and an honest message about what was confirmed."
+covers = ["R3", "R4"]
+after = [6]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
 id = 2
 type = "spike"
 title = "Does the belt obey FitShow commands, and do its signals match?"
 description = "The owner stands beside the belt and runs the rehearsed test on the real treadmill, with the power plug within reach. The recording shows whether control works, how each state is signalled and what a dropped link does, and 2.3 and 2.4 are built from it."
 verify = "The hardware record states, with captured frames, whether start, target speed and stop were obeyed, whether a countdown drops speed commands, and what the belt does when Bluetooth drops."
 covers = ["R5"]
-after = [6]
+after = [6, 7]
 hitl = true
 risk = "high"
 refine = true

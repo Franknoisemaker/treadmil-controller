@@ -72,5 +72,5 @@ Without a connection the app cannot stop the belt, so a dropped link must never 
 
 ## Notes
 
-- Open question: if the belt is still moving when the app reconnects, does the app stop it or hand control back to the owner? And if the owner's Stop was unconfirmed when the link dropped, is Stop sent again? It only matters if 2.2 shows that the belt runs on without a connection.
+- Open question: if the belt is still moving when the app reconnects, does the app stop it or hand control back to the owner? And if the owner's Stop was unconfirmed when the link dropped, is Stop sent again? It matters: on 2026-12-30 the belt ran on without a connection.
 - Assumption: "at once" in R7 means within 1 second of macOS reporting the drop, and 5 seconds without data counts as silent.

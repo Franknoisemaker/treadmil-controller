@@ -1,0 +1,18 @@
+{"kind": "run", "t": "2026-12-30T17:07:53.317-06:00", "simulated": false}
+{"kind": "notification", "t": "2026-12-30T17:07:54.062-06:00", "channel": "fec8", "bytes": "fa f1 20 00 00 30 0a 64 be"}
+{"kind": "notification", "t": "2026-12-30T17:07:54.334-06:00", "channel": "2ad3", "bytes": "00 01"}
+{"kind": "notification", "t": "2026-12-30T17:07:54.905-06:00", "channel": "fec8", "bytes": "fa f1 20 00 00 30 0a 64 be"}
+{"kind": "notification", "t": "2026-12-30T17:07:55.264-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "notification", "t": "2026-12-30T17:07:56.284-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "notification", "t": "2026-12-30T17:07:57.364-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:07:57.575-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "notification", "t": "2026-12-30T17:07:57.694-06:00", "channel": "fff1", "bytes": "02 51 00 51 03"}
+{"kind": "question", "t": "2026-12-30T17:07:57.695-06:00", "channel": "fff2", "bytes": "02 50 02 52 03"}
+{"kind": "notification", "t": "2026-12-30T17:07:57.784-06:00", "channel": "fff1", "bytes": "02 50 02 64 0a 00 3c 03"}
+{"kind": "unit", "t": "2026-12-30T17:07:57.784-06:00", "channel": "fff1", "bytes": "02 50 02 64 0a 00 3c 03", "unit": "km/h"}
+{"kind": "notification", "t": "2026-12-30T17:07:58.264-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "notification", "t": "2026-12-30T17:07:59.284-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "notification", "t": "2026-12-30T17:08:00.274-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "notification", "t": "2026-12-30T17:08:01.264-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "notification", "t": "2026-12-30T17:08:02.314-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "end", "t": "2026-12-30T17:08:02.785-06:00", "outcome": "the FitShow channel answers. State: idle. Speed unit: km/h", "answered": true, "unit": "km/h", "belt_moved": false, "exit": 0}

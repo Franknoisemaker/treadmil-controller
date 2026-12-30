@@ -1,0 +1,120 @@
+{"kind": "run", "t": "2026-12-30T17:12:22.270-06:00", "simulated": false, "speed_kmh": 1.0, "hold_s": 20.0, "cap_kmh": 10.0}
+{"kind": "question", "t": "2026-12-30T17:12:23.451-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "question", "t": "2026-12-30T17:12:23.452-06:00", "channel": "fff2", "bytes": "02 50 02 52 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:23.503-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:23.503-06:00", "channel": "fff1", "bytes": "02 50 02 64 0a 00 3c 03"}
+{"kind": "unit", "t": "2026-12-30T17:12:23.503-06:00", "channel": "fff1", "bytes": "02 50 02 64 0a 00 3c 03", "unit": "km/h", "highest": 100, "lowest": 10, "unit_byte": 0}
+{"kind": "notification", "t": "2026-12-30T17:12:24.311-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "command", "t": "2026-12-30T17:12:24.312-06:00", "channel": "fff2", "bytes": "02 53 01 00 00 00 00 00 00 00 00 52 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:24.401-06:00", "channel": "fff1", "bytes": "02 53 01 03 51 03"}
+{"kind": "question", "t": "2026-12-30T17:12:24.401-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:24.402-06:00", "channel": "2ad3", "bytes": "00 01"}
+{"kind": "answer", "t": "2026-12-30T17:12:24.491-06:00", "channel": "fff1", "bytes": "02 51 02 03 50 03"}
+{"kind": "command", "t": "2026-12-30T17:12:24.492-06:00", "channel": "fff2", "bytes": "02 53 02 0a 00 5b 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:24.522-06:00", "channel": "2ad3", "bytes": "00 0e"}
+{"kind": "answer", "t": "2026-12-30T17:12:24.581-06:00", "channel": "fff1", "bytes": "02 53 02 0a 00 5b 03"}
+{"kind": "question", "t": "2026-12-30T17:12:24.582-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:24.701-06:00", "channel": "fff1", "bytes": "02 51 02 03 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:25.301-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:25.583-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:25.661-06:00", "channel": "fff1", "bytes": "02 51 02 02 51 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:26.321-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:26.584-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:26.651-06:00", "channel": "fff1", "bytes": "02 51 02 01 52 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:27.311-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:27.586-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:27.671-06:00", "channel": "fff1", "bytes": "02 51 03 0a 00 00 00 00 00 00 00 00 00 00 00 58 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:27.821-06:00", "channel": "2ad3", "bytes": "00 0d"}
+{"kind": "notification", "t": "2026-12-30T17:12:27.822-06:00", "channel": "2ada", "bytes": "04"}
+{"kind": "notification", "t": "2026-12-30T17:12:28.301-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 01 00"}
+{"kind": "question", "t": "2026-12-30T17:12:28.587-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:28.661-06:00", "channel": "fff1", "bytes": "02 51 03 0a 00 01 00 00 00 00 00 00 00 00 00 59 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:29.321-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 02 00"}
+{"kind": "question", "t": "2026-12-30T17:12:29.589-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:29.682-06:00", "channel": "fff1", "bytes": "02 51 03 0a 00 02 00 00 00 00 00 00 00 00 00 5a 03"}
+{"kind": "command", "t": "2026-12-30T17:12:29.980-06:00", "channel": "fff2", "bytes": "02 53 03 50 03", "since_stop_ms": 0.5}
+{"kind": "question", "t": "2026-12-30T17:12:29.981-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:30.071-06:00", "channel": "fff1", "bytes": "02 53 03 50 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:30.072-06:00", "channel": "fff1", "bytes": "02 51 04 0a 00 03 00 00 00 00 00 00 00 00 00 5c 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:30.101-06:00", "channel": "2ad3", "bytes": "00 0f"}
+{"kind": "notification", "t": "2026-12-30T17:12:30.101-06:00", "channel": "2ada", "bytes": "02 01"}
+{"kind": "notification", "t": "2026-12-30T17:12:30.341-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 03 00"}
+{"kind": "command", "t": "2026-12-30T17:12:30.858-06:00", "channel": "fff2", "bytes": "02 53 03 50 03", "since_stop_ms": 0.5}
+{"kind": "question", "t": "2026-12-30T17:12:30.859-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:30.942-06:00", "channel": "fff1", "bytes": "02 53 03 50 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:30.942-06:00", "channel": "fff1", "bytes": "02 51 04 0a 00 03 00 00 00 00 00 00 00 00 00 5c 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:31.301-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 03 00"}
+{"kind": "command", "t": "2026-12-30T17:12:31.479-06:00", "channel": "fff2", "bytes": "02 53 03 50 03", "since_stop_ms": 0.4}
+{"kind": "question", "t": "2026-12-30T17:12:31.480-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:31.571-06:00", "channel": "fff1", "bytes": "02 53 03 50 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:31.572-06:00", "channel": "fff1", "bytes": "02 51 04 0a 00 03 00 00 00 00 00 00 00 00 00 5c 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:31.721-06:00", "channel": "2ad3", "bytes": "00 0e"}
+{"kind": "command", "t": "2026-12-30T17:12:32.142-06:00", "channel": "fff2", "bytes": "02 53 03 50 03", "since_stop_ms": 0.4}
+{"kind": "question", "t": "2026-12-30T17:12:32.143-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:32.231-06:00", "channel": "fff1", "bytes": "02 53 03 50 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:32.232-06:00", "channel": "fff1", "bytes": "02 51 04 0a 00 00 00 00 00 00 00 00 00 00 00 5f 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:32.351-06:00", "channel": "2ad3", "bytes": "00 0f"}
+{"kind": "notification", "t": "2026-12-30T17:12:32.351-06:00", "channel": "2ada", "bytes": "02 01"}
+{"kind": "notification", "t": "2026-12-30T17:12:32.352-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "command", "t": "2026-12-30T17:12:33.144-06:00", "channel": "fff2", "bytes": "02 53 03 50 03", "repeat": true}
+{"kind": "question", "t": "2026-12-30T17:12:33.145-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:33.221-06:00", "channel": "fff1", "bytes": "02 53 03 50 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:33.222-06:00", "channel": "fff1", "bytes": "02 51 04 0a 00 00 00 00 00 00 00 00 00 00 00 5f 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:33.222-06:00", "channel": "2ad3", "bytes": "00 0f"}
+{"kind": "notification", "t": "2026-12-30T17:12:33.224-06:00", "channel": "2ada", "bytes": "02 01"}
+{"kind": "notification", "t": "2026-12-30T17:12:33.344-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "command", "t": "2026-12-30T17:12:34.146-06:00", "channel": "fff2", "bytes": "02 53 03 50 03", "repeat": true}
+{"kind": "question", "t": "2026-12-30T17:12:34.147-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:34.211-06:00", "channel": "fff1", "bytes": "02 53 03 50 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:34.211-06:00", "channel": "fff1", "bytes": "02 51 04 0a 00 00 00 00 00 00 00 00 00 00 00 5f 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:34.212-06:00", "channel": "2ad3", "bytes": "00 0f"}
+{"kind": "notification", "t": "2026-12-30T17:12:34.213-06:00", "channel": "2ada", "bytes": "02 01"}
+{"kind": "notification", "t": "2026-12-30T17:12:34.301-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "notification", "t": "2026-12-30T17:12:35.021-06:00", "channel": "2ad3", "bytes": "00 0d"}
+{"kind": "notification", "t": "2026-12-30T17:12:35.022-06:00", "channel": "2ada", "bytes": "04"}
+{"kind": "command", "t": "2026-12-30T17:12:35.147-06:00", "channel": "fff2", "bytes": "02 53 03 50 03", "repeat": true}
+{"kind": "question", "t": "2026-12-30T17:12:35.148-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:35.231-06:00", "channel": "fff1", "bytes": "02 53 03 50 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:35.232-06:00", "channel": "fff1", "bytes": "02 51 04 0a 00 00 00 00 00 00 00 00 00 00 00 5f 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:35.321-06:00", "channel": "2ad3", "bytes": "00 0f"}
+{"kind": "notification", "t": "2026-12-30T17:12:35.321-06:00", "channel": "2ada", "bytes": "02 01"}
+{"kind": "notification", "t": "2026-12-30T17:12:35.322-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "notification", "t": "2026-12-30T17:12:35.921-06:00", "channel": "2ad3", "bytes": "00 01"}
+{"kind": "command", "t": "2026-12-30T17:12:36.149-06:00", "channel": "fff2", "bytes": "02 53 03 50 03", "repeat": true}
+{"kind": "question", "t": "2026-12-30T17:12:36.150-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:36.221-06:00", "channel": "fff1", "bytes": "02 53 03 50 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:36.221-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:36.222-06:00", "channel": "2ad3", "bytes": "00 0f"}
+{"kind": "notification", "t": "2026-12-30T17:12:36.223-06:00", "channel": "2ada", "bytes": "02 01"}
+{"kind": "notification", "t": "2026-12-30T17:12:36.311-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:37.152-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:37.242-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:37.302-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:38.153-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:38.261-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:38.321-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:39.154-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:39.221-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:39.311-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:40.156-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:40.242-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:40.301-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:41.158-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:41.232-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:41.321-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:42.159-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:42.252-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:42.311-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:43.161-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:43.242-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:43.301-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:44.163-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:44.232-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:44.321-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:45.164-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:45.252-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:45.312-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T17:12:46.165-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T17:12:46.242-06:00", "channel": "fff1", "bytes": "02 51 01 00 00 00 00 00 00 00 00 00 00 00 00 50 03"}
+{"kind": "notification", "t": "2026-12-30T17:12:46.302-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "end", "t": "2026-12-30T17:12:46.322-06:00", "outcome": "you stopped it", "stop": "the treadmill reports speed 0 and: ended, for 10 s", "stop_confirmed": true, "exit": 1, "stop_trouble": "Stop was not confirmed within 5 s", "unit": "km/h", "fitshow_state": "ended", "speed_kmh": 0.0, "distance_m": 0, "elapsed_s": 0, "state": "stopped"}

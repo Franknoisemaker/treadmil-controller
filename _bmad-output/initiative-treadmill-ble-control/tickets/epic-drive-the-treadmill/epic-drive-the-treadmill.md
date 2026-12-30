@@ -81,6 +81,7 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 - Decision: 2026-12-28 — control moves from FTMS to FitShow (owner). The real treadmill refused "take control" in four runs and answered a FitShow status question. FTMS stays for speed, distance and time. 2.6 rehearses this before the belt test (2.2). This replaces the 2026-12-27 decision to use FTMS only.
 - Source conflict: the initiative PRD still says control goes over FTMS and FitShow is silent (Problem, Command, Seams, E02, Decisions). The decision above wins until the PRD is updated.
 - Open question: the original PRD says the FitShow app could start this belt, the owner says it cannot. Did it ever? If it never did, FitShow commands may be refused as well; 2.2 finds out.
+- Decision: 2026-12-30 — after the first real runs over FitShow, the Stop fix (2.7) comes before the rest of the belt test (2.2): repeated Stops were followed by a reported new start.
 - Decision: 2026-12-27 — the physical stop is the power plug (OQ-6, first part).
 - Decision: 2026-12-27 — the FitShow app cannot start the belt (owner), so the plug cannot be tried before this app first moves it; C5 changed accordingly.
 - Decision: 2026-12-27 — no epic PRD; the parent PRD settles this epic at personal stakes.

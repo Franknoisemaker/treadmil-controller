@@ -39,27 +39,29 @@ This unit sends 15 bytes about once a second. Example, belt idle: `84 05` follow
 | Offset | Field | Size | Source |
 |---|---|---|---|
 | 0 | flags, `0x0584` | uint16 | device |
-| 2 | speed, 0.01 km/h (present when flag bit 0 is 0) | uint16 | partly checked |
-| 4 | total distance, m (flag bit 2) | uint24 | partly checked |
+| 2 | speed, 0.01 km/h (present when flag bit 0 is 0). **On this unit the requested speed, not the belt's**: it shows during the countdown and until the state is ended | uint16 | device |
+| 4 | total distance, m (flag bit 2); stayed 0 for 58 s at 1.0 km/h | uint24 | partly checked |
 | 7 | energy: total, per hour, per minute (flag bit 7) | uint16, uint16, uint8 | partly checked |
 | 12 | heart rate (flag bit 8) | uint8 | partly checked |
-| 13 | elapsed time, s (flag bit 10) | uint16 | partly checked |
+| 13 | elapsed time, s (flag bit 10) | uint16 | device |
 
-The field sizes add up to the 15 bytes the device sends. Only idle frames, all zero after the flags, have been captured.
+The field sizes add up to the 15 bytes the device sends. Frames have been captured idle and at 1.0 km/h.
 
 ## State signals
 
 | Channel | Bytes | Meaning | Source |
 |---|---|---|---|
 | `2ad3` | `00 01` | idle | device |
-| `2ad3` | `00 0d` | manual mode (running) | spec 1.0, p. 48 |
-| `2ad3` | `00 0e` | pre-workout | spec 1.0, p. 48 |
-| `2ada` | `02 01` / `02 02` | stopped / paused | spec 1.0, p. 67 |
+| `2ad3` | `00 0d` | manual mode (running) | device |
+| `2ad3` | `00 0e` | pre-workout: the start countdown | device |
+| `2ad3` | `00 0f` | sent right after Stop | device; its name was not looked up |
+| `2ada` | `02 01` | stopped | device |
+| `2ada` | `02 02` | paused | spec 1.0, p. 67 |
 | `2ada` | `03` | stopped by the safety key | spec 1.0, p. 67 |
-| `2ada` | `04` | started or resumed | spec 1.0, p. 67 |
+| `2ada` | `04` | started or resumed | device |
 | `2ada` | `05` + speed (uint16) | target speed changed | spec 1.0, p. 67 |
 | `2ada` | `ff` | control lost | spec 1.0, p. 68 |
 
-Which of these this unit really sends, and whether it has a start countdown, is for the belt test to find out (OQ-2).
+This unit has a 3 s start countdown. How it signals a pause is still for the belt test to find out (OQ-2).
 
-FTMS 1.0 (pp. 67-69) describes stopped, paused and started on `2ada` as actions by the user, and asks for a change made by one app to be sent to the *other* connected apps. This unit may therefore send none of them after our own commands.
+FTMS 1.0 (pp. 67-69) describes stopped, paused and started on `2ada` as actions by the user, and asks for a change made by one app to be sent to the *other* connected apps. This unit sends stopped and started after our own commands all the same (2026-12-30).

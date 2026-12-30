@@ -4,7 +4,7 @@ type: spike
 title: "Does the belt obey FitShow commands, and do its signals match?"
 parent: epic-drive-the-treadmill
 covers: [R5]
-after: [6]
+after: [6, 7]
 refined: true
 hitl: true
 risk: high
@@ -81,6 +81,8 @@ Time box: two sittings. A question still open after that is recorded as open, wi
 - Decision: 2026-12-28 — the time box of two sittings starts anew, because the belt never moved in the first one (owner).
 - Decision: 2026-12-28 — the treadmill has no safety key; the plug is the only physical stop (owner).
 - Decision: 2026-12-28 — the owner approved this ticket, rewritten for FitShow.
+- Result: 2026-12-30 — first sitting over FitShow: the belt moved on command, the plug stopped it, one Stop run worked, and the belt ran on when Bluetooth dropped. See docs/hardware/fs-9f1b07.md, Belt test over FitShow.
+- Still to do in the second sitting, after 2.7: two Stop runs with the tape count (criterion 9), Ctrl-C during the 3 s countdown (criterion 4), `listen` while the belt runs on after a lost link (criterion 6), and the speed and pause run (criteria 2, 3 and 5).
 - From 2.5: the longer test is 'belt-test --real --long'. If it ends at the pause with 'reports, without being asked: stopped', this treadmill signals a pause as a stop (2ada 02 01 or 03): record that as its pause signal; the app must then learn it before resume can be tested.
 - Result so far: 2026-12-28 — the treadmill refused "take control" in all four runs (`80 00 05`), so start was never sent. See docs/hardware/fs-9f1b07.md.
 - Decision: 2026-12-28 — the owner agreed to a status check on the FitShow channel (`treadmill fitshow-status`). It asks one question and sends no command. It answered; see the result below.
