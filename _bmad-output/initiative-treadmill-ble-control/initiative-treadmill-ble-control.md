@@ -61,7 +61,7 @@ The treadmill's owner changes speed from their Mac and the changes stick (OKR-1)
 ## Notes
 
 - Assumption: The initiative closes when OKR-1..OKR-3 each read at least Passable in the session log; Good and Excellent remain targets.
-- Open question: OQ-2 (do FTMS signals match the belt), OQ-5 (does the belt obey; over FTMS it does not, FitShow is untested) and the rest of OQ-6 (what the belt does when Bluetooth drops); E02's belt test settles them and the rest of E02 waits.
+- Decision: 2026-12-31 — the belt test answered OQ-2, OQ-5 and OQ-6: the belt obeys FitShow start, speed and Stop; it drops speeds sent during its 3 s countdown; its reported speed is only the one it is set to; and it runs on when Bluetooth drops. See docs/hardware/fs-9f1b07.md.
 - Decision: 2026-12-01 — epic split adopted verbatim from the PRD epic map (E01..E03).
 - Decision: 2026-12-27 — replanned after story 1.1's hardware findings: FTMS only, no incline, speed cap 10.0 km/h, physical stop is the power plug. See the PRD's Decisions.
 - Decision: 2026-12-28 — control moves from FTMS to FitShow after the real treadmill refused FTMS control; see epic-drive-the-treadmill. This replaces "FTMS only" above.

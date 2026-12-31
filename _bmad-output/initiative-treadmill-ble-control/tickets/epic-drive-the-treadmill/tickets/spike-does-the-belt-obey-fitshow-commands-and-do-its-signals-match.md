@@ -95,3 +95,5 @@ Time box: two sittings. A question still open after that is recorded as open, wi
 - Decision: 2026-12-30 — pause and resume are left out (owner), so the open points about them above no longer apply.
 - Result: 2026-12-30 — 10 passes of the tape took about 60 s when 1.0 km/h was asked for: the belt ran at about 1.6 km/h. The speed unit is miles per hour.
 - Still to do, after 2.8: time 10 passes at 1.6 and at 3.2 km/h (about 55 to 60 s and 28 to 30 s), which proves the fix (criterion 9), and one run with Ctrl-C during the 3 s countdown (criterion 4).
+- Result: 2026-12-31 — third sitting: the slowest speed is confirmed at about 1.6 km/h. 3.2 km/h was never applied, because the short test sends its speed during the countdown. After one Stop the treadmill stayed on "stopping" for 61 s with the belt still.
+- Decision: 2026-12-31 — the epic goes on over FitShow (owner). This spike is closed; a second measured speed (criterion 9) and Stop during the countdown (criterion 4) move to the first real run of 2.3, before anyone walks on the belt.

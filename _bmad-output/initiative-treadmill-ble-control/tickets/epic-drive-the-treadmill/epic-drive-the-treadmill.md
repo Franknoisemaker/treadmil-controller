@@ -82,6 +82,7 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 - Source conflict: the initiative PRD still says control goes over FTMS and FitShow is silent (Problem, Command, Seams, E02, Decisions). The decision above wins until the PRD is updated.
 - Open question: the original PRD says the FitShow app could start this belt, the owner says it cannot. Did it ever? If it never did, FitShow commands may be refused as well; 2.2 finds out.
 - Decision: 2026-12-30 — after the first real runs over FitShow, the Stop fix (2.7) comes before the rest of the belt test (2.2): repeated Stops were followed by a reported new start.
+- Decision: 2026-12-31 — the belt test (2.2) is closed. Its two open checks, 10 tape passes at 3.2 km/h and Stop during the countdown, are done in the first real run of 2.3, before anyone walks on the belt.
 - Decision: 2026-12-30 — the treadmill counts in miles per hour (tape measurement by the owner), so the slowest speed is 1.6 km/h. The cap stays a real 10.0 km/h. The fix (2.8) comes before the rest of the belt test (2.2) and 2.3.
 - Decision: 2026-12-30 — pause and resume are left out (owner), because the treadmill ignores the pause command. To take a break, the owner stops and starts again.
 - Source conflict: the initiative PRD and docs/prd.md still list pause and resume. The decision above wins until they are updated.
