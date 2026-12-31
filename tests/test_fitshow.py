@@ -17,13 +17,13 @@ def test_commands_and_questions_are_byte_exact():
     assert fitshow.RANGE_QUESTION == h("02 50 02 52 03")
     assert fitshow.START == h("02 53 01 00 00 00 00 00 00 00 00 52 03")
     assert fitshow.STOP == h("02 53 03 50 03")
-    assert fitshow.PAUSE == h("02 53 06 55 03")
+    assert not hasattr(fitshow, "PAUSE")
     assert fitshow.target_speed(20) == h("02 53 02 14 00 45 03")
     assert fitshow.target_speed(12) == h("02 53 02 0c 00 5d 03")
 
 
 def test_no_command_is_a_question():
-    for command in (fitshow.START, fitshow.STOP, fitshow.PAUSE, fitshow.target_speed(10)):
+    for command in (fitshow.START, fitshow.STOP, fitshow.target_speed(10)):
         assert command not in fitshow.QUESTIONS
 
 

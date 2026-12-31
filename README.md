@@ -1,9 +1,9 @@
 # Treadmill BLE control
 
 Drives a FitShow treadmill (the owner's unit: `FS-9f1b07` in the FitShow app, advertising as `LJJ-071B9F`) over Bluetooth LE from a Mac. The app
-finds the treadmill, shows its GATT layout and prints the raw frames it sends. It can
-also run a **belt test** (start, set a speed, hold, stop), which by default runs on a
-simulated treadmill where nothing can move. `scan` and `listen` never send a command.
+finds the treadmill, shows its GATT layout and prints the raw frames it sends. You can drive
+a whole **run** with single keys, and there is a **belt test** (start, set a speed, hold,
+stop). Both use a simulated treadmill by default, where nothing can move. `scan` and `listen` never send a command.
 
 ## Install
 
@@ -44,12 +44,69 @@ If no device matches, the app says so and exits. If it cannot tell which
 characteristics to use, copy `config.example.toml` to `config.toml` and set the
 UUIDs there.
 
+## A run
+
+```sh
+uv run treadmill run                            # on a simulated treadmill that behaves as the real one did
+uv run treadmill run --simulate stays-stopping  # one that never confirms Stop; see the belt test for the others
+uv run treadmill run --real                     # MOVES THE REAL BELT, after a typed confirmation
+```
+
+It needs an interactive terminal. Each action is one key, without Enter; capitals work too:
+
+| Key | What it does |
+|---|---|
+| `s` | start; only sent to a treadmill that reports idle or ended, and only once in a run |
+| `u`, `d` | faster, slower: 0.2 km/h for each press, from 1.6 km/h up to the cap. A key held down counts as one press, or two, unless the Mac's key repeat is set slower than usual |
+| **Space** | **Stop**, at once and ahead of everything. It also ends the run |
+| `y` | "the belt stands still"; only when the app asks, see below |
+
+Ctrl-C stops too, and so do Ctrl-Z, a kill and closing the terminal. Any other key does nothing.
+To go again after a Stop, begin a new run. There is no pause: the treadmill ignores that command.
+
+The bottom line shows the state, the speed the treadmill says it is **set to** (not what the belt
+does), the time and the distance. The real treadmill has always reported a distance of 0.
+
+- **A speed asked for before the belt runs waits** until the treadmill reports running, because it
+  drops earlier ones. Only the latest is sent. Stop cancels it, and the app says so.
+- **A speed that does not take is sent again**, at most 3 times in all: when it could not be
+  written, or when the treadmill does not report it as its set speed 2 seconds later. Each failure
+  is shown. After the third the app gives that speed up with a warning, the run goes on, and the
+  next press counts from the speed the treadmill is set to. A newer speed or Stop replaces the retry.
+- **Stop before start** is sent as well, because the belt may still run from an earlier connection.
+  While the app is still connecting, Stop only ends the app. If the treadmill still reports
+  "stopping" from an earlier run, this Stop could start the belt again; the app says so. Pull the
+  power plug instead: the app then ends without sending Stop.
+- Stop is repeated and confirmed as in the belt test below, and the app ends for the same reasons.
+  A speed counts as too high only when it is more than 0.3 km/h above both the new speed and the
+  last one the treadmill took over, until it takes over the new one.
+
+**When the treadmill stays on "stopping"**, as it did on 2026-12-31, the app says after 5 seconds
+that the stop is not confirmed, and to pull the power plug if the belt moves. Look at the belt:
+if it stands still, press `y`. The app then ends without sending anything more, because another
+Stop could start the belt again. The recording says that you confirmed the stop, not the
+treadmill, and the exit code is 1. This works in the belt tests too, when they run at a terminal.
+If you closed the terminal, nobody can press `y`: the app then runs on in the background, keeps the
+Bluetooth connection and keeps the Mac awake until you pull the plug or end it with `kill -9`.
+
+**The Mac stays awake** from connecting to the end of a run or belt test, through macOS's
+`caffeinate`. If that cannot run, the app warns and goes on. Closing the lid still puts a
+MacBook to sleep.
+
+**Exit code**: 0 when the treadmill confirmed your Stop in time, nothing went wrong and the
+recording is complete; otherwise 1. After the terminal was closed it is 120, whatever happened: see
+the recording's last line.
+
+The recording is `recordings/run-….jsonl`, in the same format as the belt test's. For each speed
+command, `treadmill.recording.speed_changes` tells whether the treadmill reported that speed
+within 5 seconds and kept it until the next command.
+
 ## Belt test
 
 ```sh
 uv run treadmill belt-test                      # rehearse on a simulated treadmill
 uv run treadmill belt-test --speed 2.5 --hold 5 # another speed (0.1 steps) and time
-uv run treadmill belt-test --long               # the longer test, about 90 s
+uv run treadmill belt-test --long               # the longer test, about 60 s
 ```
 
 Commands go over the treadmill's own FitShow channel (`fff2`), because it refuses control
@@ -69,7 +126,8 @@ known from this treadmill (`50 02 64 0a 00`) is taken as miles per hour; with an
 is not known and the belt could run too fast. Without that answer, a resting state (idle or
 ended) and a set speed of 0, the app explains why and ends without sending start.
 
-**Then** it starts, sets the speed (1.6 km/h), holds it (20 s) and stops. After each command it
+**Then** it starts, waits until the treadmill reports running (at most 15 s, else it stops with
+exit code 1), sets the speed (1.6 km/h), holds it (20 s) and stops. After each command it
 prints whatever the treadmill answers, in raw bytes, and the state it reports. The app also
 asks for the state once a second; the speed and the state stay on the screen.
 
@@ -79,7 +137,7 @@ had ended. It proves neither that the belt moves nor that it stands still, and t
 notice a belt that runs faster than its setting.
 
 **Stop** goes ahead of anything else. The app sends it at the end, when you press **Ctrl-C**
-(**Ctrl-Z** does the same; it does not suspend the app), and when:
+(**Ctrl-Z** does the same; it does not suspend the app) or **Space**, and when:
 
 - a command cannot be written, or the connection drops,
 - the treadmill says for 3 seconds that it is set to more than 0.3 km/h above the speed asked
@@ -108,8 +166,9 @@ check that it really stands still.
 **If the treadmill has not ended within 5 seconds**, the app tells you to **pull the power plug**
 and repeats that every 5 seconds. It says so at once when the treadmill reports a new start
 after it had accepted Stop, or stops reporting its state for more than 3 seconds; it then also
-sends Stop again, and the exit code is 1 even if that Stop is confirmed. There is no other way
-out while the app is connected: pulling the plug also ends it, because the connection drops.
+sends Stop again, and the exit code is 1 even if that Stop is confirmed. Pulling the plug also
+ends the app, because the connection drops. The only other way out is the `y` key, when the
+treadmill accepted Stop but stays on "stopping" (see [A run](#a-run)).
 
 The exit code is 0 only when Stop was confirmed in time, nothing went wrong and the recording
 is complete. It is 1 when the test ran to its end but the treadmill never reported a
@@ -125,35 +184,35 @@ with a cap of 5.4 becomes 5.31.
 Every run that begins leaves a recording in `recordings/` (`--recordings DIR` to change
 that); a request refused beforehand, such as a bad speed, leaves none. It holds one JSON
 object per line, with its time, channel and raw bytes, for each question, command, answer
-(`fff1`) and FTMS notification, and one for the speed unit. The first line says whether the
+(`fff1`) and FTMS notification, and one for the speed unit, each change of the named state, a
+dropped connection and how it all ended. The first line says whether the
 run was simulated. A Stop's line holds `since_stop_ms`, the milliseconds from the moment Stop was
 asked for, by you or by the app itself, to the write; the timed repeats have `"repeat": true`
 instead.
 
-`--simulate` picks a simulated treadmill that behaves differently:
+`--simulate` picks a simulated treadmill that behaves differently, for the belt test or a run:
 
 | Option | What it rehearses |
 |---|---|
 | `countdown` | a 5 s start countdown, during which speeds are dropped |
 | `ignores-speed` | speeds are answered but never applied |
-| `unclear-unit`, `no-unit` | no clear speed unit: the belt is not started, exit code 1 |
+| `unclear-unit`, `no-unit` | no clear speed unit: the belt is not started. The belt test ends with exit code 1; a run waits for your Stop |
 | `too-fast` | the treadmill reports a speed 60% too high and is stopped, exit code 1 |
 | `stop-restarts` | as the real one on 2026-12-30: a 3 s countdown, the set speed reported as the speed, and a new start if Stop is repeated while it is stopping |
+| `stays-stopping` | as the real one on 2026-12-31: Stop is accepted, but the state stays "stopping" |
 
 With `--simulate`, the recording's first line names the choice, as `"simulate": "countdown"`.
 
 ### The longer test
 
-`--long` runs a fixed sequence, so it takes no `--speed` or `--hold`. Steps 2 to 6 are
+`--long` runs a fixed sequence, so it takes no `--speed` or `--hold`. Steps 2 to 4 are
 each held for 15 seconds:
 
 1. start
 2. ask for 2.4 km/h right after start
 3. ask for 2.4 km/h again
 4. ask for 2.0 km/h (the nearest step is 1.93, shown as 1.9)
-5. pause
-6. resume
-7. stop
+5. stop
 
 Asking for 2.4 twice shows what the treadmill does with a speed sent right after start.
 The simulated treadmills differ there:
@@ -169,12 +228,10 @@ command has a `step` too. A Stop sent early carries the step it interrupted. The
 bytes 3 and 4 of each `2acd` notification, low byte first, in 0.01 mph: `96 00` is
 1.5 mph, which is 2.4 km/h.
 
-Each command is written once; only Stop is ever repeated.
+In both belt tests each command is written once; only Stop is ever repeated.
 
-If the treadmill reports a pause after start that the app did not ask for, somebody paused
-it at the treadmill. Either test then ends with Stop at once, so it does not start the belt
-again. The app cannot notice a pause that the treadmill does not report, or tell a pause by
-hand in step 5 from its own: step 6 then starts the belt again.
+If the treadmill reports a pause, somebody else paused it: the app has no pause. The test then
+ends with Stop at once.
 
 ### On the real treadmill
 
@@ -185,8 +242,7 @@ test first, and keep the plug within reach: **Stop may not work**.
 
 - Start, a change of speed and Stop have worked on this treadmill, and the plug has stopped the
   moving belt. Stop during the start countdown has never been tried on it.
-- It ignored pause: the belt ran on. A start sent to the running belt set it back to its slowest
-  speed. So in the longer test, stay off the belt until the test says it is complete.
+- The longer test changes the speed by itself: stay off the belt until it says it is complete.
 - The app cannot notice a belt that runs too fast. The belt's real speed was measured only at the
   slowest one.
 - If Bluetooth drops, the belt runs on, and only the plug stops it.

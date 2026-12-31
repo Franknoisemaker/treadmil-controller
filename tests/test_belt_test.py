@@ -1,6 +1,7 @@
 """The whole test, from the command line down, on simulated or stand-in links."""
 
 import asyncio
+import contextlib
 import functools
 import os
 import signal
@@ -11,11 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from treadmill import belt_test, cli, fitshow
-from treadmill.control import Controller
+from treadmill import belt_test, cli, fitshow, session, terminal
+from treadmill.control import OFFER_STANDSTILL, Controller
 from treadmill.devices import Device
-from treadmill.fitshow import PAUSE, QUESTIONS, RANGE_QUESTION, START, STATUS_QUESTION, STOP
-from treadmill.recording import load_recording, replay
+from treadmill.fitshow import QUESTIONS, RANGE_QUESTION, START, STATUS_QUESTION, STOP
+from treadmill.recording import load_recording, replay, speed_changes
 from treadmill.simulator import SPEED, SimulatedTreadmill, key_of
 
 FAST = dict(
@@ -25,7 +26,7 @@ FAST = dict(
 )
 # For a treadmill whose Stop is never confirmed; the owner pulls the plug in the end.
 UNPLUG = dict(plug_interval=0.1, stop_try_timeout=0.02)
-STARTS, STOPS, PAUSES = START.hex(" "), STOP.hex(" "), PAUSE.hex(" ")
+STARTS, STOPS = START.hex(" "), STOP.hex(" ")
 
 
 def speed(steps):
@@ -36,23 +37,26 @@ def status(state):
     return fitshow.encode_frame(bytes([0x51, state]))
 
 
-def rehearse(tmp_path, *, speed=1.6, hold=0.03, cap=10.0, timeouts={}, sim=None, unplug=1, base=FAST, **faults):
+def rehearse(tmp_path, *, speed=1.6, hold=0.03, cap=10.0, timeouts={}, sim=None, unplug=1, base=FAST, running=0.5,
+             **faults):
     """Returns (exit code, simulator, recording entries).
 
-    The owner pulls the plug at the `unplug`-th advice to do so.
+    The owner pulls the plug at the `unplug`-th advice to do so. `running` is how long
+    the short test waits for the belt to run.
     """
     sim = sim or SimulatedTreadmill(**{"tick": 0.01, "latency": 0.002, **faults})
     real_print, advice = belt_test._print, []
 
     def watched_print(text):
         real_print(text)
-        if text == belt_test.PULL_THE_PLUG:
+        if text == session.PULL_THE_PLUG:
             advice.append(text)
             if len(advice) == unplug and sim.connected:
                 sim._ticker.get_loop().call_soon_threadsafe(sim.drop)
 
     with pytest.MonkeyPatch.context() as m:
         m.setattr(belt_test, "_print", watched_print)
+        m.setattr(belt_test, "RUNNING_TIMEOUT", running)
         code = belt_test.run(sim, speed=speed, hold=hold, cap=cap, recordings=tmp_path, **{**base, **timeouts})
     (path,) = tmp_path.glob("*.jsonl")
     entries = load_recording(path)
@@ -66,7 +70,7 @@ def commands(entries):
 
 def check_frames(sim, entries):
     """Whatever happened: intact FitShow frames only, on fff2, and all of them recorded."""
-    assert all(fitshow.decode_frame(w) and (w in (START, STOP, PAUSE, *QUESTIONS) or key_of(w) == SPEED)
+    assert all(fitshow.decode_frame(w) and (w in (START, STOP, *QUESTIONS) or key_of(w) == SPEED)
                for w in sim.writes)
     sent = [e for e in entries if e["kind"] in ("command", "question")]
     if entries[-1]["kind"] == "end":
@@ -113,6 +117,51 @@ def test_the_belt_moves_at_the_speed_asked_for(tmp_path):
     assert last.startswith("84 05 c8 00")  # raw in the recording: 2 mph
 
 
+def test_the_short_test_runs_at_its_speed_although_the_countdown_drops_speeds(tmp_path):
+    code, _, entries = rehearse(tmp_path, speed=3.2, hold=0.3, running=15, **cli.LIKE_REAL)
+    assert code == 0 and commands(entries) == [STARTS, speed(20), STOPS]
+    running = next(i for i, e in enumerate(entries) if e.get("bytes", "").startswith("02 51 03"))
+    assert running < next(i for i, e in enumerate(entries) if e.get("bytes") == speed(20))
+    (change,) = speed_changes(entries)
+    assert round(change.kmh, 1) == 3.2 and change.kept
+
+
+def test_space_stops_a_belt_test(tmp_path, monkeypatch):
+    sim = SimulatedTreadmill(tick=0.01, latency=0.002)
+
+    @contextlib.contextmanager
+    def keyboard(on_key):
+        def press():
+            end = time.monotonic() + 5
+            while len(sim.commands) < 2 and time.monotonic() < end:
+                time.sleep(0.001)
+            on_key(" ", time.monotonic())
+
+        thread = threading.Thread(target=press)
+        thread.start()
+        yield True
+        thread.join()
+
+    monkeypatch.setattr(terminal, "can_read_keys", lambda: True)
+    monkeypatch.setattr(terminal, "Keyboard", keyboard)
+    code, _, entries = rehearse(tmp_path, sim=sim, hold=10)
+    assert code == 0 and commands(entries) == [STARTS, speed(10), STOPS]
+    assert entries[-1]["outcome"] == "you stopped it"
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_a_belt_test_goes_on_without_a_working_keyboard(tmp_path, capsys, monkeypatch, confirmed):
+    monkeypatch.setattr(terminal, "can_read_keys", lambda: True)
+    monkeypatch.setattr(terminal, "Keyboard", lambda on_key: contextlib.nullcontext(False))
+    if confirmed:
+        code, _, entries = rehearse(tmp_path)
+        assert code == 0 and commands(entries) == [STARTS, speed(10), STOPS]
+    else:
+        code, _, _ = rehearse(tmp_path, stopping=float("inf"), timeouts=UNPLUG)
+        out = capsys.readouterr().out
+        assert code == 1 and session.PULL_THE_PLUG in out and OFFER_STANDSTILL not in out  # no dead key
+
+
 class IgnoresStart(SimulatedTreadmill):
     def _obey(self, data):
         if data != START:
@@ -123,14 +172,19 @@ class IgnoresStart(SimulatedTreadmill):
 def test_a_treadmill_that_ignores_start_shows_nothing(tmp_path, capsys, long):
     code, _, entries = rehearse(tmp_path, sim=IgnoresStart(tick=0.01, latency=0.002), timeouts={"long": long})
     out = capsys.readouterr().out
-    assert code == 1 and "neither that start works nor that Stop does" in out and "is complete" not in out
-    assert entries[-1]["outcome"] == belt_test.NEVER_ACTIVE and entries[-1]["exit"] == 1
+    assert code == 1 and entries[-1]["exit"] == 1 and "is complete" not in out
+    if long:
+        assert "neither that start works nor that Stop does" in out
+        assert entries[-1]["outcome"] == session.NEVER_ACTIVE
+    else:  # it waits for a running belt before it sends its speed
+        assert commands(entries) == [STARTS, STOPS]
+        assert "did not report running within 0.5 s after start" in entries[-1]["outcome"]
 
 
 def test_ctrl_c_on_a_treadmill_that_ignores_start_keeps_its_exit_code(tmp_path):
     sim = IgnoresStart(tick=0.01, latency=0.002)
-    thread = signal_when(lambda: len(sim.commands) == 2, [signal.SIGINT])
-    code, _, entries = rehearse(tmp_path, sim=sim, hold=30)
+    thread = signal_when(lambda: len(sim.commands) == 1, [signal.SIGINT])
+    code, _, entries = rehearse(tmp_path, sim=sim, hold=30, running=15)
     thread.join()
     assert code == 0 and entries[-1]["outcome"] == "you stopped it"
 
@@ -161,7 +215,7 @@ def test_no_start_when_the_treadmill_does_not_allow_it(tmp_path, capsys, faults,
     code, sim, entries = rehearse(tmp_path, timeouts={"long": long}, sim=sim)
     out = capsys.readouterr().out
     assert code == 1 and says in out and "Start was not sent" in out
-    assert belt_test.NEVER_STARTED in out and "pull the power plug" in belt_test.NEVER_STARTED
+    assert session.NEVER_STARTED in out and "pull the power plug" in session.NEVER_STARTED
     assert sim.commands == [] and says in entries[-1]["outcome"]
     check_recording(entries)
 
@@ -171,7 +225,7 @@ def test_failures_name_the_command_and_stop(tmp_path, capsys, fault, key, name):
     code, sim, entries = rehearse(tmp_path, **{fault: {key: 9}})
     out = capsys.readouterr().out
     says = f"the command '{name}' could not be written"
-    assert code == 1 and says in out and belt_test.PULL_THE_PLUG not in out
+    assert code == 1 and says in out and session.PULL_THE_PLUG not in out
     assert sim.commands.count(STOP) == 1 and [key_of(c) for c in sim.commands].count(key) == 1
     assert says in entries[-1]["outcome"] and entries[-1]["stop_confirmed"] is True
     check_recording(entries)
@@ -189,7 +243,7 @@ def test_unconfirmed_stop_says_pull_the_plug(tmp_path, capsys, faults):
     unplug = 1 if "drop_on" in faults else 2
     code, sim, entries = rehearse(tmp_path, unplug=unplug, timeouts=UNPLUG, **faults)
     out = capsys.readouterr().out
-    assert code == 1 and out.count(belt_test.PULL_THE_PLUG) == (1 if "drop_on" in faults else 3)
+    assert code == 1 and out.count(session.PULL_THE_PLUG) == (1 if "drop_on" in faults else 3)
     assert "Stopped" not in out and "seems to have worked" not in out
     assert ("Pulling the plug also ends the app" in out) == ("drop_on" not in faults)
     assert STOP in sim.writes and entries[-1]["stop_confirmed"] is False
@@ -198,9 +252,10 @@ def test_unconfirmed_stop_says_pull_the_plug(tmp_path, capsys, faults):
 
 
 def test_a_countdown_that_outlives_the_first_stops(tmp_path, capsys):
-    code, sim, entries = rehearse(
-        tmp_path, hold=0, countdown=20, countdown_ignores_stop=True, timeouts={"stop_try_timeout": 0.03}
-    )
+    sim = SimulatedTreadmill(tick=0.01, latency=0.002, countdown=40, countdown_ignores_stop=True)
+    thread = signal_when(lambda: sim.counting, [signal.SIGINT])
+    code, _, _ = rehearse(tmp_path, sim=sim, running=15, timeouts={"stop_try_timeout": 0.03})
+    thread.join()
     out = capsys.readouterr().out
     assert code == 0 and sim.commands.count(STOP) > 1
     said = out.index("Stop seems to have worked")
@@ -213,7 +268,7 @@ def test_a_stop_confirmed_too_late_exits_1(tmp_path, capsys):
     )
     out = capsys.readouterr().out
     assert code == 1 and entries[-1]["stop_confirmed"] is True and "not confirmed within" in entries[-1]["outcome"]
-    assert out.index(belt_test.PULL_THE_PLUG) < out.index("Stopped: ") and "counts as a failure" in out
+    assert out.index(session.PULL_THE_PLUG) < out.index("Stopped: ") and "counts as a failure" in out
 
 
 def test_ctrl_c_with_a_stop_confirmed_too_late_exits_1(tmp_path):
@@ -232,7 +287,7 @@ def test_a_belt_that_moves_again_exits_1(tmp_path, capsys):
     code, sim, entries = rehearse(tmp_path, unplug=99, moves_after_stop=8, timeouts={"watch_time": 0.4})
     out = capsys.readouterr().out
     assert code == 1 and sim.commands.count(STOP) == 2 and entries[-1]["stop_confirmed"] is True
-    assert out.index("seems to have worked") < out.index(belt_test.PULL_THE_PLUG) < out.index("Stopped: ")
+    assert out.index("seems to have worked") < out.index(session.PULL_THE_PLUG) < out.index("Stopped: ")
     assert len([e for e in entries if "since_stop_ms" in e]) == 2
 
 
@@ -250,7 +305,7 @@ def test_plug_warning_survives_a_closed_output(tmp_path, monkeypatch, capsys):
     with monkeypatch.context() as m:
         m.setattr(sys, "stdout", SimpleNamespace(write=closed, flush=lambda: None))
         code, _, _ = rehearse(tmp_path, ignores_stop=999, timeouts=UNPLUG)
-    assert code == 1 and belt_test.PULL_THE_PLUG in capsys.readouterr().err
+    assert code == 1 and session.PULL_THE_PLUG in capsys.readouterr().err
 
 
 def test_unexpected_error_after_start_still_stops(tmp_path, monkeypatch, capsys):
@@ -311,7 +366,7 @@ def test_losing_the_treadmill_during_the_hold(tmp_path, capsys):
     assert time.monotonic() - began < 10  # did not sit out the hold
     out = capsys.readouterr().out
     assert code == 1 and "connection dropped" in out and sim.writes[-1] == STOP
-    assert belt_test.PULL_THE_PLUG in out
+    assert session.PULL_THE_PLUG in out
     check_recording(entries)
 
 
@@ -335,7 +390,7 @@ def test_hanging_disconnect(tmp_path, monkeypatch, capsys, faults, expected):
         async def close(self):
             await asyncio.sleep(30)
 
-    monkeypatch.setattr(belt_test, "CLOSE_TIMEOUT", 0.05)
+    monkeypatch.setattr(session, "CLOSE_TIMEOUT", 0.05)
     code, _, entries = rehearse(tmp_path, sim=NeverCloses(tick=0.01, latency=0.002, **faults))
     assert code == expected and "took too long" in capsys.readouterr().out
     assert entries[-1]["kind"] == "end" and entries[-1]["exit"] == expected
@@ -365,7 +420,7 @@ def signal_when(condition, signums):
                 [signal.SIGINT] * 5 + [signal.SIGTERM]]
 )
 def test_signals_during_the_hold(tmp_path, signums):
-    before = [signal.getsignal(s) for s in belt_test.STOP_SIGNALS]
+    before = [signal.getsignal(s) for s in session.STOP_SIGNALS]
     sim = SimulatedTreadmill(tick=0.05, latency=0.002)
     thread = signal_when(lambda: sim.speed > 0, signums)
     code, _, entries = rehearse(tmp_path, sim=sim, hold=30, timeouts={"stop_try_timeout": 2, "watch_time": 0.2})
@@ -376,7 +431,7 @@ def test_signals_during_the_hold(tmp_path, signums):
     assert len(signums) > 1 or len(sent) == 3
     delays = [e["since_stop_ms"] for e in entries if e["kind"] == "command" and e["bytes"] == STOPS]
     assert all(0 <= d < 500 for d in delays)
-    assert [signal.getsignal(s) for s in belt_test.STOP_SIGNALS] == before
+    assert [signal.getsignal(s) for s in session.STOP_SIGNALS] == before
 
 
 class ActsDuringHold(SimulatedTreadmill):
@@ -707,10 +762,10 @@ def test_real_device_not_found(real, capsys):
 
 # --- the longer test ---
 
-LONG = [STARTS, speed(15), speed(15), speed(12), PAUSES, STARTS, STOPS]
+LONG = [STARTS, speed(15), speed(15), speed(12), STOPS]
 STEPS = [
     "1: start", "2: ask for 2.4 km/h right after start", "3: ask for 2.4 km/h again",
-    "4: ask for 2.0 km/h", "5: pause", "6: resume", "7: stop",
+    "4: ask for 2.0 km/h", "5: stop",
 ]
 
 
@@ -769,15 +824,15 @@ def test_longer_test(tmp_path, capsys):
     assert [e["step"] for e in entries if e["kind"] == "command"] == STEPS
     at = -1
     for title, name in zip(STEPS, ("start", "set speed 2.41 km/h, 1.5 mph", "set speed 2.41 km/h, 1.5 mph",
-                                   "set speed 1.93 km/h, 1.2 mph", "pause", "resume", "stop")):
-        for text in (f"Step {title[0]} of 7: {title[3:]}\n", f"-> {name}  (", f"State after '{name}': "):
+                                   "set speed 1.93 km/h, 1.2 mph", "stop")):
+        for text in (f"Step {title[0]} of 5: {title[3:]}\n", f"-> {name}  (", f"State after '{name}': "):
             at = out.index(text, at + 1)
-    assert out.count("Holding for") == 5
+    assert out.count("Holding for") == 3
     assert entries[0]["test"] == "long"
     check_recording(entries)
 
 
-def test_longer_test_holds_after_steps_2_to_6(tmp_path):
+def test_longer_test_holds_after_steps_2_to_4(tmp_path):
     from datetime import datetime
 
     _, _, entries = rehearse_long(tmp_path, hold=0.4)
@@ -794,7 +849,7 @@ def test_recordings_tell_dropped_from_ignored(tmp_path, simulate, first, second,
     code, _, entries = rehearse_long(tmp_path, hold=0.25, **cli.SIMULATED[simulate])
     speeds = last_speeds(entries)
     assert code == 0 and (speeds[STEPS[1]], speeds[STEPS[2]]) == (first, second)
-    assert [speeds[s] for s in STEPS[3:6]] == [slower, 0, slower]  # changed, paused, resumed
+    assert speeds[STEPS[3]] == slower
     assert [e["bytes"] for e in entries if e["kind"] == "answer"].count(speed(15)) == 2  # answered all the same
 
 
@@ -808,12 +863,11 @@ def test_longer_test_under_a_low_cap(tmp_path, capsys):
 
 @pytest.mark.parametrize("fault", ["hangs", "write_errors"])
 @pytest.mark.parametrize("n, name", [(2, "set speed 2.41 km/h, 1.5 mph"), (3, "set speed 2.41 km/h, 1.5 mph"),
-                                     (4, "set speed 1.93 km/h, 1.2 mph"),
-                                     (5, "pause"), (6, "resume")])
+                                     (4, "set speed 1.93 km/h, 1.2 mph")])
 def test_longer_test_ends_at_a_failure(tmp_path, capsys, n, name, fault):
     code, sim, entries = rehearse_long(tmp_path, sim=FaultAt(n, fault))
     out = capsys.readouterr().out
-    assert code == 1 and f"'{name}' could not be written" in out and belt_test.PULL_THE_PLUG not in out
+    assert code == 1 and f"'{name}' could not be written" in out and session.PULL_THE_PLUG not in out
     assert step_titles(entries) == STEPS[:n]
     assert commands(entries) == [*LONG[:n], STOPS]  # the failing one only once
     assert {e["step"] for e in entries if e["kind"] == "command" and e["bytes"] == STOPS} == {STEPS[n - 1]}
@@ -822,8 +876,8 @@ def test_longer_test_ends_at_a_failure(tmp_path, capsys, n, name, fault):
 
 
 def test_longer_test_with_a_failure_and_no_stop_says_pull_the_plug(tmp_path, capsys):
-    code, _, _ = rehearse_long(tmp_path, sim=FaultAt(5, "write_errors", ignores_stop=999), timeouts=UNPLUG)
-    assert code == 1 and belt_test.PULL_THE_PLUG in capsys.readouterr().out
+    code, _, _ = rehearse_long(tmp_path, sim=FaultAt(4, "write_errors", ignores_stop=999), timeouts=UNPLUG)
+    assert code == 1 and session.PULL_THE_PLUG in capsys.readouterr().out
 
 
 def check_only_stop_after(entries, n):
@@ -836,7 +890,7 @@ def check_only_stop_after(entries, n):
 
 
 @pytest.mark.parametrize("fault", ["silent", "hangs"])  # unanswered, and mid-write
-@pytest.mark.parametrize("n", range(1, 7))
+@pytest.mark.parametrize("n", range(1, 5))
 def test_ctrl_c_while_a_step_waits_for_its_answer(tmp_path, n, fault):
     sim = FaultAt(n, fault)
     thread = signal_when(lambda: len(sim.commands) == n, [signal.SIGINT])
@@ -847,7 +901,7 @@ def test_ctrl_c_while_a_step_waits_for_its_answer(tmp_path, n, fault):
 
 
 @pytest.mark.parametrize("countdown", [0, 1000])
-@pytest.mark.parametrize("n", range(2, 7))
+@pytest.mark.parametrize("n", range(2, 5))
 def test_ctrl_c_during_a_steps_hold(tmp_path, n, countdown):
     sim = FaultAt(n, countdown=countdown)
     sim.on_frame = 5, lambda: os.kill(os.getpid(), signal.SIGINT)
@@ -857,8 +911,8 @@ def test_ctrl_c_during_a_steps_hold(tmp_path, n, countdown):
 
 
 @pytest.mark.parametrize("then", [[], [b"\x00\x01"]])  # some may also say "idle"
-@pytest.mark.parametrize("n", [2, 3, 4, 6])
-def test_longer_test_never_resumes_after_a_pause_at_the_treadmill(tmp_path, capsys, n, then):
+@pytest.mark.parametrize("n", [2, 3, 4])
+def test_longer_test_ends_after_a_pause_at_the_treadmill(tmp_path, capsys, n, then):
     def pause():
         sim.halt(0x0A)
         sim.send("2ada", b"\x02\x02")
@@ -969,14 +1023,14 @@ def test_four_ctrl_c_on_a_treadmill_that_a_repeated_stop_restarts(tmp_path, caps
     sim.send = lambda channel, data: (seen.append((channel, data)), real_send(channel, data))
     thread = threading.Thread(target=press)
     thread.start()
-    code, _, entries = rehearse(tmp_path, sim=sim, hold=30, base={"watch_time": 2})
+    code, _, entries = rehearse(tmp_path, sim=sim, hold=30, base={"watch_time": 2}, running=15)
     thread.join()
     out = capsys.readouterr().out
     assert code == 0 and done and commands(entries) == [STARTS, speed(10), STOPS]
     assert seen.count(("2ada", b"\x04")) == 1 and seen.count(("2ad3", b"\x00\x0e")) == 1  # the start itself
     assert entries[-1]["stop_confirmed"] is True and entries[-1]["stop_trouble"] is None
     assert "Stop was accepted" in out and out.count("Stop is not sent again") >= 2
-    assert out.index("Stopped: ") < out.index(belt_test.CHECK_THE_BELT) < out.index("Recording:")
+    assert out.index("Stopped: ") < out.index(session.CHECK_THE_BELT) < out.index("Recording:")
     assert "   2acd  set to 1.6 km/h" in out
 
 
@@ -1000,7 +1054,7 @@ def test_a_whole_restart_is_stopped_again_and_exits_1(tmp_path, capsys):
     assert len(started) == 2  # by the app, and because of the extra Stop
     # One for the test's end, one for the new countdown, one for the new start.
     assert commands(entries) == [STARTS, speed(10), STOPS, STOPS, STOPS]
-    assert out.index("Stop was accepted") < out.index(belt_test.PULL_THE_PLUG) < out.index("Stopped: ")
+    assert out.index("Stop was accepted") < out.index(session.PULL_THE_PLUG) < out.index("Stopped: ")
     assert code == 1 and entries[-1]["exit"] == 1 and entries[-1]["stop_confirmed"] is True
     assert "after Stop was accepted, the treadmill reports: a start countdown" in entries[-1]["stop_trouble"]
 
@@ -1056,9 +1110,9 @@ def test_real_long_confirmed(real, no_hold, tmp_path, capsys, cap, highest):
     assert all(c in before for c in NEW_CONDITIONS) and "Stop may not work" in before
     assert "beside the belt, not on it" in before and "within arm's reach" in before
     check_nothing_known_is_called_untried(before)
-    assert "ignored the pause in an earlier run: the belt runs on" in before and "stands still" not in before
+    assert "pause" not in before and "resume" not in before and "stands still" not in before
     assert "Stay off the belt until the test says it is\ncomplete" in before
-    assert real.links == ["ADDR-1"] and "Step 7 of 7: stop" in after
+    assert real.links == ["ADDR-1"] and "Step 5 of 5: stop" in after
 
 
 @pytest.mark.parametrize(

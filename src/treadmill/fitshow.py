@@ -3,7 +3,7 @@
 Pure protocol code, no Bluetooth. Every value comes from fitshow-bytes.md in the
 "Drive the treadmill" epic, which also says how far each one can be trusted. Which
 of these frames may be sent is decided elsewhere: `control.Controller` for the belt
-tests, and `status_check.StatusLink`, which offers no way to send a command.
+tests and a run, and `status_check.StatusLink`, which offers no way to send a command.
 """
 
 from __future__ import annotations
@@ -62,9 +62,8 @@ RANGE_QUESTION = encode_frame(RANGE)  # 02 50 02 52 03
 QUESTIONS = {STATUS_QUESTION: "what is your status?", RANGE_QUESTION: "what is your speed range?"}
 
 # Commands.
-START = encode_frame(b"\x53\x01" + bytes(8))  # sport id, mode and the rest all zero; also resumes
+START = encode_frame(b"\x53\x01" + bytes(8))  # sport id, mode and the rest all zero
 STOP = encode_frame(b"\x53\x03")
-PAUSE = encode_frame(b"\x53\x06")
 
 
 def target_speed(steps: int) -> bytes:

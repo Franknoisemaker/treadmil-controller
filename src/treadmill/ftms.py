@@ -51,6 +51,11 @@ def _number(value: object, what: str) -> Decimal:
     return Decimal(str(value)) if isinstance(value, float) else Decimal(value)
 
 
+def kmh(units: int) -> Decimal:
+    """0.01 km/h as km/h, exactly."""
+    return Decimal(units) / 100
+
+
 def speed_units(kmh: float) -> int:
     """A requested speed in 0.01 km/h. Refuses below 1.6 km/h and off the 0.1 step.
 

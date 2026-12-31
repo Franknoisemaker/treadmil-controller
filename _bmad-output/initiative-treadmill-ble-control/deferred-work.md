@@ -61,3 +61,11 @@ source_spec: `tickets/epic-drive-the-treadmill/tickets/story-stop-cannot-start-t
 severity: low
 reason: The capture fitshow-status-2026-12-30-170753-real.jsonl shows the question asked and answered (02 50 02 64 0a 00 3c 03). The sentence is from before this change and errs on the careful side. The note "From 2.6" on 2.2 already names it.
 status: open
+
+### DW-9: When the terminal is closed and the treadmill then stays on "stopping", the app never ends by itself.
+origin: spec-deferred 70524ff456ef
+location: src/treadmill/session.py, _keys; src/treadmill/control.py, Controller._stop
+source_spec: `tickets/epic-drive-the-treadmill/tickets/story-the-owner-controls-a-whole-run-from-the-terminal-plan.md`
+severity: medium
+reason: After SIGHUP or the end of input nobody can press the standstill key, and Stop is followed until the connection drops. The process keeps the Bluetooth connection (the treadmill accepts only one) and keeps the Mac awake until the plug is pulled or the process is killed with SIGKILL. The endless wait is from 2.7; ending without a confirmation needs a decision by the owner.
+status: open

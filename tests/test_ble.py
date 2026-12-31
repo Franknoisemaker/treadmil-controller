@@ -5,7 +5,7 @@ import asyncio
 import bleak
 import pytest
 
-from treadmill import belt_test
+from treadmill import belt_test, session
 from treadmill.ble import BleakLink
 from treadmill.fitshow import QUESTIONS, START, STOP
 from treadmill.gatt import full_uuid
@@ -129,7 +129,7 @@ def test_a_link_that_dies_silently_ends_the_run(client, monkeypatch, tmp_path, c
     monkeypatch.setattr(client, "dies_silently", True)
     assert run(tmp_path, answer_timeout=0.05) == 1
     out = capsys.readouterr().out
-    assert "connection dropped" in out and belt_test.PULL_THE_PLUG in out
+    assert "connection dropped" in out and session.PULL_THE_PLUG in out
     assert key_of(client.last.writes[-1][1]) == SPEED  # nothing is written to a dead link
 
 

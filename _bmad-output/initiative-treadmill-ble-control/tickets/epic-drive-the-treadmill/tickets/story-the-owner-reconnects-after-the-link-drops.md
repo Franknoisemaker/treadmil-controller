@@ -83,3 +83,4 @@ Without a connection the app cannot stop the belt, so a dropped link must never 
 - Assumption: this also holds when the owner's Stop was not confirmed before the drop: the app says so, and the owner presses Stop again.
 - From 2.2: on 2026-12-30 the belt still ran 60 seconds after Bluetooth went off, and the treadmill accepted a new connection.
 - Assumption: "at once" in R7 means within 1 second of macOS reporting the drop, and 5 seconds without data counts as silent.
+- From 2.3: a run sends speeds only after its own start, because the write point needs one. After a reconnect to a belt that still runs, the speed keys are therefore refused and only Stop is sent; 2.4 decides how the owner gets speed control back. A drop is recorded as 'disconnect'.

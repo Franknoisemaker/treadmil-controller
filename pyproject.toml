@@ -21,3 +21,4 @@ packages = ["src/treadmill"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["keeps_awake: runs the real or a stand-in caffeinate"]

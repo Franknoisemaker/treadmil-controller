@@ -1,11 +1,12 @@
 import json
 import threading
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from treadmill.control import Controller
-from treadmill.recording import BackgroundWriter, Recorder, RecordingError, load_recording, replay
+from treadmill.recording import BackgroundWriter, Recorder, RecordingError, load_recording, replay, speed_changes
 from treadmill.simulator import SimulatedTreadmill
 
 CAPTURES = sorted((Path(__file__).parent.parent / "docs/hardware/captures").glob("belt-test-2026-12-30-*-real.jsonl"))
@@ -95,3 +96,87 @@ def test_put_does_not_wait_for_a_blocked_writer():
     w.put("a")
     assert w.close(timeout=0.05) is False
     release.set()
+
+
+# --- the state and the speeds, from the real recordings ---
+
+
+FOLDER = CAPTURES[0].parent
+
+
+def named_states(stamp):
+    """When each state was first named, in seconds since start and since the first Stop: [(name, start, stop)]."""
+    controller = Controller(SimulatedTreadmill())
+    began = stopped = None
+    names = []
+    for e in load_recording(FOLDER / f"belt-test-{stamp}-real.jsonl"):
+        at = datetime.fromisoformat(e["t"]).timestamp()
+        if e["kind"] == "command":
+            began = began or (at if e["bytes"].startswith("02 53 01") else None)
+            stopped = stopped or (at if e["bytes"].startswith("02 53 03") else None)
+        elif e["kind"] in ("answer", "notification"):
+            controller.on_data(e["channel"], bytes.fromhex(e["bytes"]))
+            name = controller.named_state.split(",")[0]
+            if began and (not names or names[-1][0] != name):
+                names.append((name, at - began, at - stopped if stopped else None))
+    return names
+
+
+@pytest.mark.parametrize("stamp", ["2026-12-30-181325", "2026-12-30-181512", "2026-12-30-181658",
+                                   "2026-12-31-095414", "2026-12-31-095748"])
+def test_a_single_stop_is_named_idle_within_a_second(stamp):
+    names = [n for n in named_states(stamp) if n[0] != "idle" or n[2]]
+    assert [n[0] for n in names] == ["start countdown", "running", "stopping", "idle"]
+    assert names[0][1] < 0.3 and 2.8 < names[1][1] < 3.6
+    assert names[2][2] < 0.2 and 0.8 <= names[3][2] <= 1.0
+
+
+def test_the_first_real_stop_is_named_ended():
+    names = named_states("2026-12-30-171031")
+    assert names[-1][0] == "ended" and names[-1][2] == pytest.approx(1.2, abs=0.05)  # and stays so
+
+
+COUNTDOWN, RUNNING = ("start countdown", 0.2), ("running", 3.4)
+
+
+@pytest.mark.parametrize("stamp, expected", [
+    # Seconds since start. The first three ended when the connection was lost.
+    ("2026-12-30-170837", [COUNTDOWN, RUNNING]),
+    ("2026-12-30-171332", [COUNTDOWN, RUNNING]),
+    ("2026-12-30-181753", [COUNTDOWN, RUNNING]),
+    # Start was sent 2.04 s into this one; the hardware record counts from its beginning.
+    ("2026-12-30-171222", [COUNTDOWN, RUNNING, ("stopping", 7.8 - 2.04), ("start countdown", 9.45 - 2.04),
+                           ("stopping", 10.08 - 2.04), ("running", 12.75 - 2.04), ("stopping", 13.05 - 2.04),
+                           ("idle", 13.65 - 2.04), ("ended", 13.95 - 2.04)]),
+    # The longer test of that time: "resume" at 62.54 s, Stop at 77.72 s, start at 1.61 s.
+    ("2026-12-30-182126", [COUNTDOWN, RUNNING, ("idle", 62.63 - 1.61), ("start countdown", 62.72 - 1.61),
+                           ("stopping", 77.81 - 1.61), ("idle", 79.91 - 1.61)]),
+])
+def test_the_other_recordings_name_each_state_when_it_was_reported(stamp, expected):
+    names = [(name, at) for name, at, _ in named_states(stamp)]
+    while names[0][0] in ("idle", "ended"):  # still about the time before start
+        del names[0]
+    assert [n for n, _ in names] == [n for n, _ in expected]
+    assert [at for _, at in names] == pytest.approx([at for _, at in expected], abs=0.1)
+
+
+def test_the_stop_that_was_never_confirmed_stays_stopping():
+    names = [n[0] for n in named_states("2026-12-31-100108")]
+    assert names[-3:] == ["start countdown", "running", "stopping"]
+
+
+def test_speed_changes_of_the_real_longer_test():
+    first, second, slower = speed_changes(load_recording(FOLDER / "belt-test-2026-12-30-182126-real.jsonl"))
+    assert [c.steps for c in (first, second, slower)] == [20, 20, 15]
+    assert first.reported_after < 5 and not first.kept
+    assert all(c.reported_after < 5 and c.kept for c in (second, slower))
+
+
+def test_a_speed_that_is_reported_late_or_never():
+    def entry(kind, second, raw, channel="2acd"):
+        return {"kind": kind, "t": f"2026-12-31T10:00:{second:02}.000-06:00", "channel": channel, "bytes": raw}
+
+    ask, slow, fast = "02 53 02 14 00 45 03", "84 05 64 00" + " 00" * 11, "84 05 c8 00" + " 00" * 11
+    late = [entry("command", 0, ask, "fff2"), entry("notification", 1, slow), entry("notification", 6, fast)]
+    never = [entry("command", 10, ask, "fff2"), entry("notification", 11, slow)]
+    assert [(c.reported_after, c.kept) for c in speed_changes(late + never)] == [(None, False)] * 2

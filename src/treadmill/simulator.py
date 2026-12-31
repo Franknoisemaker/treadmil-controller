@@ -2,13 +2,14 @@
 
 Commands and questions follow fitshow-bytes.md, readings ftms-bytes.md, and it can
 be told to misbehave. Speeds are kept and reported in 0.01 mph, as on the real one.
-How it stops follows the recordings of 2026-12-30. Frames are named by their bytes;
-`SPEED` stands for any set-speed command.
+How it stops follows the recordings of 2026-12-30; `as_real` adds the rest of what they
+show. Frames are named by their bytes; `SPEED` stands for any set-speed command.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Callable, Collection, Mapping
 
 from treadmill import fitshow, ftms
@@ -16,6 +17,7 @@ from treadmill.gatt import Char, Service, full_uuid, short_uuid
 
 SPEED = fitshow.SPEED
 RANGE = b"\x50\x02\x64\x0a\x00"  # the real one's answer; it counts in tenths of a mile per hour
+NEVER = math.inf
 START_SPEED = 100  # 0.01 mph; the belt starts at 1 mph
 METRES_PER_TICK = 1609.344 / 3600 / 100  # at 0.01 mph, in the one second that a tick counts for
 
@@ -53,15 +55,16 @@ class SimulatedTreadmill:
         missing: Collection[str] = (),  # channels or whole services
         ignores_stop: int = 0,  # how many Stops it answers without obeying
         quiet_on_stop: Collection[str] = (),  # "state", "speed": no longer reported after Stop
-        countdown: int = 0,  # ticks from start or resume until the belt runs; drops speeds meanwhile
+        countdown: int = 0,  # ticks from start until the belt runs; drops speeds meanwhile
         countdown_ignores_stop: bool = False,  # answers Stop, but the countdown runs on
-        stopping: int = 1,  # ticks from an obeyed Stop until it reports "ended"
+        stopping: float = 1,  # ticks from an obeyed Stop until it reports "ended"; NEVER is possible
         restarts_on_repeat: bool = False,  # a Stop repeated while stopping makes it start again
         reports_set_speed: bool = False,  # reports the speed it is set to, not the belt's
         moves_after_stop: int = 0,  # ticks from the first Stop until the belt starts again by itself
         ignores_speed: bool = False,  # answers speeds, but never applies them
         speed_factor: float = 1.0,  # how much faster than asked the belt runs
         slows_by: int = 200,  # 0.01 mph per tick
+        as_real: bool = False,  # answers, frames and dropped speeds as in the recordings; idle after one Stop
     ) -> None:
         self.tick, self.latency = tick, latency
         self.range_answer = range_answer
@@ -74,6 +77,8 @@ class SimulatedTreadmill:
         self.reports_set_speed = reports_set_speed
         self.moves_after_stop = moves_after_stop
         self.ignores_speed, self.speed_factor, self.slows_by = ignores_speed, speed_factor, slows_by
+        self.as_real = as_real
+        self._briefly: int | None = None  # a speed sent during the countdown: reported once, then dropped
         self.services = [
             Service(full_uuid(s), tuple(Char(full_uuid(u), p) for u, p in chars.items() if u not in missing))
             for s, chars in _CHANNELS.items()
@@ -89,7 +94,7 @@ class SimulatedTreadmill:
         self.target = speed
         self.elapsed = 0
         self.distance = 0.0
-        self._ends_in = 0  # ticks left of stopping
+        self._ends_in: float = 0  # ticks left of stopping
         self._repeat_starts_in = 0  # ticks until the belt starts because Stop was repeated
         self._hides_restart = False  # running, but still reported as stopping
         self._restart_in = 0
@@ -153,6 +158,8 @@ class SimulatedTreadmill:
         if data == fitshow.RANGE_QUESTION:
             return None if self.range_answer is None else fitshow.encode_frame(self.range_answer)
         self._obey(data)
+        if self.as_real and self.answers == "echo" and data == fitshow.START:
+            return fitshow.encode_frame(b"\x53\x01" + bytes([self.countdown]))
         return {
             "echo": data, "odd": b"\xaa\x55", "status": self.status_frame(), None: None,
         }[self.answers]
@@ -163,6 +170,9 @@ class SimulatedTreadmill:
         else:
             running = self.running and not self._hides_restart
             state = bytes([fitshow.RUNNING if running else self.state])
+            if self.as_real and state[0] in (fitshow.RUNNING, fitshow.STOPPING):
+                # Speed in tenths of a mile per hour, incline, elapsed seconds, and what is not known.
+                state += bytes([self.target // 10, 0]) + self.elapsed.to_bytes(2, "little") + bytes(8)
         return fitshow.encode_frame(bytes([fitshow.STATUS]) + state)
 
     def _obey(self, data: bytes) -> None:
@@ -183,12 +193,13 @@ class SimulatedTreadmill:
             elif not (self.counting and self.countdown_ignores_stop):
                 self._obey_stop()
                 self._restart_in, self.moves_after_stop = self.moves_after_stop, 0
-        elif data == fitshow.PAUSE:
-            self.halt(fitshow.PAUSED)
-            self._announce(b"\x02\x02")
-        elif (steps := fitshow.target_steps(data)) is not None and self.running and not self.ignores_speed:
-            self.target = steps * 10
-            self._announce(b"\x05" + self.target.to_bytes(2, "little"))
+        elif (steps := fitshow.target_steps(data)) is not None and not self.ignores_speed:
+            if self.running:
+                self.target = steps * 10
+                if not self.as_real:
+                    self._announce(b"\x05" + self.target.to_bytes(2, "little"))
+            elif self.counting and self.as_real:
+                self._briefly = steps * 10
 
     def _obey_stop(self) -> None:
         """As in the recording belt-test-2026-12-30-171222, where Stop was repeated too soon."""
@@ -207,8 +218,10 @@ class SimulatedTreadmill:
 
     def _end(self) -> None:
         if self.state == fitshow.STOPPING:
-            self.state = fitshow.ENDED
+            self.state = fitshow.IDLE if self.as_real else fitshow.ENDED
         self.target = 0
+        if self.as_real:
+            self.elapsed = 0
         self._announce(None, b"\x00\x01")
 
     def halt(self, state: int) -> None:
@@ -233,7 +246,7 @@ class SimulatedTreadmill:
             await asyncio.sleep(self.tick)
             goal = round(self.target * self.speed_factor) if self.running else 0
             if self.reports_set_speed:
-                self.speed = self.target
+                self.speed, self._briefly = self._briefly or self.target, None
                 self.elapsed += self.running  # the distance stays 0, as on the real one
             else:
                 # Speeds up by at most 1 mph a second.
