@@ -16,7 +16,7 @@ def h(text):
 
 
 def test_every_tenth_converts_exactly():
-    for tenths in range(10, 101):
+    for tenths in range(16, 101):
         assert ftms.speed_units(tenths / 10) == tenths * 10  # 2.3 * 100 as a float gives 229.99...
 
 
@@ -25,13 +25,18 @@ def test_absurd_speed_still_reaches_the_cap(kmh):
     assert ftms.speed_units(kmh) == 65535
 
 
-@pytest.mark.parametrize("kmh", [0.9, 0, -1, 1.25, float("nan"), float("inf"), float("-inf"), "5", True, None])
+@pytest.mark.parametrize("kmh", [1.5, 1.59, 1.0, 0, -1, 2.25, float("nan"), float("inf"), float("-inf"), "5", True, None])
 def test_bad_speed(kmh):
     with pytest.raises(ftms.LimitError):
         ftms.speed_units(kmh)
 
 
-@pytest.mark.parametrize("cap", [10.1, 0.9, float("nan"), float("inf"), "5", True, None])
+def test_a_speed_between_steps_is_refused():
+    with pytest.raises(ftms.LimitError, match=r"in steps of 0\.1 km/h, not 2\.25"):
+        ftms.speed_units(2.25)
+
+
+@pytest.mark.parametrize("cap", [10.1, 1.6, 1.69, 1.0, -3, float("nan"), float("inf"), "5", True, None])
 def test_bad_cap(cap):
     with pytest.raises(ftms.LimitError):
         ftms.cap_units(cap)
@@ -39,6 +44,15 @@ def test_bad_cap(cap):
 
 def test_cap_between_steps_rounds_down():
     assert ftms.cap_units(5.55) == 550
+
+
+def test_the_lowest_limits():
+    assert ftms.speed_units(1.6) == 160 and ftms.cap_units(1.7) == 170
+    for refuse, value in ((ftms.speed_units, 1.5), (ftms.cap_units, 1.6)):
+        with pytest.raises(ftms.LimitError, match=r"the slowest speed is 1\.6 km/h \(1 mile per hour\)"):
+            refuse(value)
+    with pytest.raises(ftms.LimitError, match=r"1 mile per hour is slightly more than 1\.6 km/h"):
+        ftms.cap_units(1.6)
 
 
 @pytest.mark.parametrize("hold", [-1, float("nan"), float("inf")])
@@ -57,13 +71,13 @@ def test_idle_capture():
 
 
 def test_moving_frame():
-    # 2.30 km/h, 66051 m, energy and heart rate set to noise, 300 s
+    # 2.30 mph, 66051 m, energy and heart rate set to noise, 300 s
     frame = ftms.read_treadmill_data(h("84 05 e6 00 03 02 01 aa aa bb bb cc dd 2c 01"))
-    assert frame == ftms.TreadmillData(2.3, 66051, 300)
+    assert frame == ftms.TreadmillData(pytest.approx(2.3 * 1.609344), 66051, 300)
 
 
 def test_fields_follow_the_flags():
-    assert ftms.read_treadmill_data(h("00 00 64 00")) == ftms.TreadmillData(speed_kmh=1.0)
+    assert ftms.read_treadmill_data(h("00 00 64 00")) == ftms.TreadmillData(speed_kmh=1.609344)
     assert ftms.read_treadmill_data(h("01 04 05 00")) == ftms.TreadmillData(elapsed_s=5)
 
 
@@ -96,11 +110,12 @@ def test_states(channel, raw, state):
 
 
 def test_the_speed_is_named_as_the_one_it_is_set_to():
-    assert ftms.Monitor().feed("2acd", h("00 00 64 00")) == "set to 1.00 km/h"
+    assert ftms.Monitor().feed("2acd", h("00 00 64 00")) == "set to 1.6 km/h"
 
 
 def test_target_speed_changed():
-    assert "set to 2.5 km/h" in ftms.Monitor().feed("2ada", h("05 fa 00"))
+    assert ftms.Monitor().feed("2ada", h("05 64 00")) == "now set to 1.6 km/h"
+    assert ftms.Monitor().feed("2ada", h("05 2c 01")) == "now set to 4.8 km/h"
 
 
 @pytest.mark.parametrize("channel, raw", [("2ad3", "00"), ("2ad3", "00 63"), ("2ada", "05 01"), ("2ada", ""), ("fff1", "00 01")])

@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from treadmill import fitshow
-from treadmill.fitshow import KMH, MPH
+from treadmill.fitshow import MPH
 
 
 def h(text):
@@ -48,16 +48,16 @@ def test_not_a_state(raw):
     assert fitshow.read_state(h(raw)) is None
 
 
-@pytest.mark.parametrize(
-    "highest, lowest, unit",
-    [(100, 10, KMH), (95, 8, KMH), (105, 12, KMH), (62, 6, MPH), (60, 5, MPH), (64, 7, MPH),
-     (94, 10, None), (106, 10, None), (100, 7, None), (100, 13, None), (59, 6, None), (65, 6, None), (62, 4, None),
-     (62, 8, None), (100, 6, None), (62, 10, None), (80, 5, None), (0, 0, None)],
-)
-@pytest.mark.parametrize("unit_byte", [0, 1, 0xFF])  # shown, not used
-def test_the_unit_comes_from_the_two_numbers(highest, lowest, unit, unit_byte):
-    speeds = fitshow.read_range(fitshow.encode_frame(bytes([0x50, 0x02, highest, lowest, unit_byte])))
-    assert (speeds.highest, speeds.lowest, speeds.unit_byte, speeds.unit) == (highest, lowest, unit_byte, unit)
+def test_only_the_known_range_answer_has_a_unit():
+    speeds = fitshow.read_range(h("02 50 02 64 0a 00 3c 03"))
+    assert (speeds.highest, speeds.lowest, speeds.unit_byte, speeds.unit) == (100, 10, 0, MPH)
+    others = [(n, 10, 0) for n in range(256) if n != 100]
+    others += [(100, n, 0) for n in range(256) if n != 10]
+    others += [(100, 10, n) for n in range(1, 256)]
+    others += [(62, 6, 1), (62, 6, 0), (95, 8, 0), (0, 0, 0)]
+    for numbers in others:
+        speeds = fitshow.read_range(fitshow.encode_frame(bytes([0x50, 0x02, *numbers])))
+        assert (speeds.highest, speeds.lowest, speeds.unit_byte) == numbers and speeds.unit is None
 
 
 @pytest.mark.parametrize("raw", ["02 50 02 52 03", "02 50 02 64 0a 36 03", "02 50 02 64 0a 00 00 3c 03",
@@ -67,7 +67,7 @@ def test_malformed_ranges(raw):
 
 
 def test_conversion():
-    assert KMH.kmh(23) == Decimal("2.3") and MPH.kmh(15) == Decimal("2.414016")
-    assert [KMH.nearest_steps(Decimal(x)) for x in ("1.0", "2.3", "655.35")] == [10, 23, 255]
-    assert [MPH.nearest_steps(Decimal(x)) for x in ("1.0", "2.0", "2.5", "655.35")] == [6, 12, 16, 255]
-    assert KMH.steps_within(Decimal("2.5")) == 25 and MPH.steps_within(Decimal("2.5")) == 15
+    assert MPH.name == "mph" and MPH.lowest == 10
+    assert MPH.kmh(10) == Decimal("1.609344") and MPH.kmh(15) == Decimal("2.414016")
+    assert [MPH.nearest_steps(Decimal(x)) for x in ("1.6", "2.0", "2.5", "10", "655.35")] == [10, 12, 16, 62, 255]
+    assert [MPH.steps_within(Decimal(x)) for x in ("1.7", "2.5", "10")] == [10, 15, 62]

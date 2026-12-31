@@ -28,7 +28,7 @@ CHECK_THE_BELT = (
     "Check that the belt really stands still: the app cannot see it. If it moves, pull the power plug."
 )
 CLOSE_TIMEOUT = 5.0
-LONG_SPEED, LONG_SLOWER_SPEED = 2.0, 1.5  # km/h
+LONG_SPEED, LONG_SLOWER_SPEED = 2.4, 2.0  # km/h
 LONG_HOLD = 15.0  # seconds; a start countdown should be over by then
 # Ctrl-C, a kill, a closing terminal, Ctrl-Z and Ctrl-\: none may leave the belt running.
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP, signal.SIGQUIT)

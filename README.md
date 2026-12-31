@@ -34,7 +34,8 @@ firmware, supported speed and incline range, ...), subscribes to every channel
 the device can push data on, and prints each notification as
 `HH:MM:SS.mmm  fff1  02 51 03 ...` (time, channel, raw bytes) until you press
 **Ctrl-C**. Reading and subscribing send the treadmill no command; an idle
-treadmill may send no frames at all.
+treadmill may send no frames at all. `listen` labels the supported speed range (`2ad4`) as
+km/h, as the FTMS standard prescribes; on this treadmill those numbers are miles per hour.
 
 If your treadmill advertises under another name, add its prefix to
 `name_prefixes` under `[scan]` in `config.toml`.
@@ -55,19 +56,27 @@ Commands go over the treadmill's own FitShow channel (`fff2`), because it refuse
 over FTMS, the standard Bluetooth fitness service. Speed, distance and time are still read
 over FTMS. Nothing is ever written to the FTMS control point.
 
-**Before start**, the app asks for the treadmill's state and its speed range. The range shows
-whether the treadmill counts speeds in km/h or mph; a wrong guess would make the belt 60% too
-fast. Without a clear unit, a resting state (idle or ended) and a set speed of 0, the app explains
-why and ends without sending start.
+**Speeds are real km/h** everywhere in the app: what you ask for, what it shows, the cap and
+the recording's `speed_kmh`. The one exception is the supported speed range that `listen`
+prints: it is labelled km/h, but its numbers are mph. The treadmill itself counts in tenths of
+a mile per hour, which the owner found by timing the belt at its slowest speed; the app
+converts. Its steps are 0.16 km/h apart, so the speed sent is up to 0.08 km/h off the one you
+ask for, unless the cap lowers it: 1.6 becomes 1.61 km/h (1 mph, sent as `0a`) and 2.0 becomes
+1.93. The slowest speed is 1.6 km/h (1 mile per hour); a lower one is refused.
 
-**Then** it starts, sets the speed (1.0 km/h), holds it (20 s) and stops. After each command it
+**Before start**, the app asks for the treadmill's state and its speed range. Only the answer
+known from this treadmill (`50 02 64 0a 00`) is taken as miles per hour; with any other the unit
+is not known and the belt could run too fast. Without that answer, a resting state (idle or
+ended) and a set speed of 0, the app explains why and ends without sending start.
+
+**Then** it starts, sets the speed (1.6 km/h), holds it (20 s) and stops. After each command it
 prints whatever the treadmill answers, in raw bytes, and the state it reports. The app also
 asks for the state once a second; the speed and the state stay on the screen.
 
 **The speed shown is the one the treadmill says it is set to**, not the belt's: on the real
-treadmill it showed 1.0 km/h during the start countdown and until a run had ended. It proves
-neither that the belt moves nor that it stands still, and the app cannot notice a belt that
-runs faster than its setting.
+treadmill it showed its slowest speed, 1.6 km/h, during the start countdown and until a run
+had ended. It proves neither that the belt moves nor that it stands still, and the app cannot
+notice a belt that runs faster than its setting.
 
 **Stop** goes ahead of anything else. The app sends it at the end, when you press **Ctrl-C**
 (**Ctrl-Z** does the same; it does not suspend the app), and when:
@@ -107,8 +116,11 @@ is complete. It is 1 when the test ran to its end but the treadmill never report
 countdown, a running state or a set speed above 0 after start: that shows neither that start
 works nor that Stop does.
 
-No speed above the cap is ever sent. The cap is 10.0 km/h, or a lower `max_kmh`
-under `[speed]` in `config.toml`.
+No speed above the cap is ever sent. The cap is 10.0 km/h, or a lower `max_kmh` (at least 1.7)
+under `[speed]` in `config.toml`; it is first rounded down to 0.1 km/h. A higher request is
+lowered to the fastest step that is not above the cap, 9.98 km/h for a cap of 10, and the app
+says so. A request equal to the cap is lowered too when its nearest step is above the cap: 5.4
+with a cap of 5.4 becomes 5.31.
 
 Every run that begins leaves a recording in `recordings/` (`--recordings DIR` to change
 that); a request refused beforehand, such as a bad speed, leaves none. It holds one JSON
@@ -124,7 +136,6 @@ instead.
 |---|---|
 | `countdown` | a 5 s start countdown, during which speeds are dropped |
 | `ignores-speed` | speeds are answered but never applied |
-| `mph` | speeds are counted in miles per hour |
 | `unclear-unit`, `no-unit` | no clear speed unit: the belt is not started, exit code 1 |
 | `too-fast` | the treadmill reports a speed 60% too high and is stopped, exit code 1 |
 | `stop-restarts` | as the real one on 2026-12-30: a 3 s countdown, the set speed reported as the speed, and a new start if Stop is repeated while it is stopping |
@@ -137,25 +148,26 @@ With `--simulate`, the recording's first line names the choice, as `"simulate": 
 each held for 15 seconds:
 
 1. start
-2. ask for 2.0 km/h right after start
-3. ask for 2.0 km/h again
-4. ask for 1.5 km/h
+2. ask for 2.4 km/h right after start
+3. ask for 2.4 km/h again
+4. ask for 2.0 km/h (the nearest step is 1.93, shown as 1.9)
 5. pause
 6. resume
 7. stop
 
-Asking for 2.0 twice shows what the treadmill does with a speed sent right after start.
+Asking for 2.4 twice shows what the treadmill does with a speed sent right after start.
 The simulated treadmills differ there:
 
 | Option | Last speed in step 2 | Last speed in step 3 |
 |---|---|---|
-| none: applies speeds at once | 2.0 | 2.0 |
-| `--simulate countdown`: accepts but drops speeds during a 5 s start countdown | 1.0 | 2.0 |
-| `--simulate ignores-speed`: accepts speeds but never applies them | 1.0 | 1.0 |
+| none: applies speeds at once | 2.4 | 2.4 |
+| `--simulate countdown`: accepts but drops speeds during a 5 s start countdown | 1.6 | 2.4 |
+| `--simulate ignores-speed`: accepts speeds but never applies them | 1.6 | 1.6 |
 
 In the recording, a line with `"kind": "step"` marks where each step begins, and every
 command has a `step` too. A Stop sent early carries the step it interrupted. The set speed is
-bytes 3 and 4 of each `2acd` notification, low byte first, in 0.01 km/h: `c8 00` is 2.0.
+bytes 3 and 4 of each `2acd` notification, low byte first, in 0.01 mph: `96 00` is
+1.5 mph, which is 2.4 km/h.
 
 Each command is written once; only Stop is ever repeated.
 
@@ -171,9 +183,12 @@ belt**. Pick the device with `--name` or `--index`, or at the prompt. The app sh
 safety conditions and connects only after you type the exact confirmation text. Run the short
 test first, and keep the plug within reach: **Stop may not work**.
 
-- Start, 1.0 km/h and Stop have worked on this treadmill. A change of speed, pause, resume and
-  Stop during the start countdown have never been tried on it.
-- The app cannot notice a belt that runs too fast.
+- Start, a change of speed and Stop have worked on this treadmill, and the plug has stopped the
+  moving belt. Stop during the start countdown has never been tried on it.
+- It ignored pause: the belt ran on. A start sent to the running belt set it back to its slowest
+  speed. So in the longer test, stay off the belt until the test says it is complete.
+- The app cannot notice a belt that runs too fast. The belt's real speed was measured only at the
+  slowest one.
 - If Bluetooth drops, the belt runs on, and only the plug stops it.
 
 ## FitShow status check

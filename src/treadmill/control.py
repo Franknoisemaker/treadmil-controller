@@ -27,7 +27,7 @@ ENDS_THE_APP = "Pulling the plug also ends the app, because the connection drops
 KEEPS_TRYING = f"The app sends Stop again whenever the treadmill does not accept it. {ENDS_THE_APP}"
 MAY_RESTART = "Stop sent again now could start the belt again"
 LEARN_TRIES = 3
-TOO_FAST_UNITS = 30  # 0.01 km/h above the speed asked for
+TOO_FAST_UNITS = 30  # 0.01 real km/h, as all units here; above the speed asked for
 FALLING_UNITS = 10  # 0.01 km/h; a belt that slows down by this much is not too fast yet
 AT_REST = {fitshow.IDLE, fitshow.ENDED}
 STOP_ACCEPTED = AT_REST | {fitshow.STOPPING}
@@ -272,7 +272,7 @@ class Controller:
         elif self._speed is None:
             problem = "the treadmill does not report the speed it is set to"
         elif self._speed:
-            problem = f"the belt may already be moving: the treadmill is set to {self._speed / 100:g} km/h"
+            problem = f"the belt may already be moving: the treadmill is set to {self._speed / 100:.1f} km/h"
         elif now - self._speed_at > self._fresh_for:
             problem = "the treadmill no longer reports the speed it is set to"
         elif self.unit is None:
@@ -281,8 +281,8 @@ class Controller:
             elif fitshow.read_range(self._range_raw) is None:
                 problem = f"the treadmill's speed range cannot be read ({self._range_raw.hex(' ')})"
             else:
-                problem = f"the treadmill's speed range ({self._range_raw.hex(' ')}) fits neither km/h nor mph"
-            problem += ", so a speed could be 60% too fast"
+                problem = f"the treadmill's speed range ({self._range_raw.hex(' ')}) is not the known one"
+            problem += ", so its speed unit is not known and the belt could run too fast"
         if problem:
             raise CannotStart(f"{problem}. Start was not sent")
 
@@ -486,18 +486,18 @@ class Controller:
             return
         unit = self.unit
         if steps < unit.lowest:
-            raise ftms.LimitError(f"The speed must be at least {ftms.MIN_KMH} km/h, not {unit.kmh(steps):.2f}")
+            raise ftms.LimitError(f"The speed cannot be {_kmh(unit.kmh(steps))} km/h: {ftms.SLOWEST}")
         cap = Decimal(self._cap) / 100
         if unit.kmh(steps) > cap:
             lowered = unit.steps_within(cap)
+            wanted = unit.kmh(steps) if message.asked_units is None else Decimal(message.asked_units) / 100
             self._say(
-                f"Speed lowered from {_kmh(unit.kmh(steps))} to {_kmh(unit.kmh(lowered))} km/h: "
+                f"Speed lowered from {_kmh(wanted)} to {_kmh(unit.kmh(lowered))} km/h: "
                 f"the cap is {_kmh(cap)} km/h."
             )
             steps = lowered
             message.data = fitshow.target_speed(steps)
-        own = "" if unit is fitshow.KMH else f", {steps / 10:g} {unit.name}"
-        message.name = f"set speed {_kmh(unit.kmh(steps))} km/h{own}"
+        message.name = f"set speed {_kmh(unit.kmh(steps))} km/h, {steps / 10:g} {unit.name}"
         asked = message.asked_units if message.asked_units is not None else int(unit.kmh(steps) * 100)
         self._speed_asked(min(asked, self._cap))
 
@@ -607,7 +607,7 @@ class Controller:
         if self._accepted():
             # Only after a 0 since then: the reported speed can lag behind the state by a second.
             if self._speed and self._zero_since_accepted:
-                self._starts_again(f"the treadmill is set to {self._speed / 100:g} km/h again")
+                self._starts_again(f"the treadmill is set to {self._speed / 100:.1f} km/h again")
             self._zero_since_accepted = not self._speed
         self._check_too_fast()
 
@@ -644,8 +644,8 @@ class Controller:
         self._too_fast_timer = None
         if not self._ended.is_set():
             self._lost(
-                f"the speed is too high: the treadmill is set to {self._speed / 100:g} km/h, "
-                f"but {self._asked_speed / 100:g} km/h was asked for"
+                f"the speed is too high: the treadmill is set to {self._speed / 100:.1f} km/h, "
+                f"but {self._asked_speed / 100:.1f} km/h was asked for"
             )
 
     # --- ending ---

@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import sys
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 
@@ -39,23 +40,24 @@ CONFIRMATION = "the belt may move"
 _CONDITIONS = """\
 THIS WILL MOVE THE REAL BELT. Go on only if all of this is true:
   - You are standing beside the belt, not on it, and nobody else is on it.
-  - The power plug is within arm's reach. {plug}
+  - The power plug is within arm's reach. It is the only physical stop. It has stopped
+    the moving belt before.
   - {speed}
 Know this before you go on:
   - The app cannot notice a belt that runs too fast. The speed it shows is only the
-    one the treadmill says it is set to.
+    one the treadmill says it is set to. The belt's real speed was measured only at
+    its slowest, {slowest} km/h.
   - If Bluetooth drops, the belt runs on, and only the plug stops it.
-  - These have never been tried on this treadmill: a change of speed, pause, resume,
-    and Stop during the start countdown. No official document says what the commands
-    do, so Stop may not work.
+  - Stop during the start countdown has never been tried on this treadmill. No
+    official document says what the commands do, so Stop may not work.
 Ctrl-C asks for Stop at any time. If the belt does not stop, or moves when it should
 not, pull the plug. That also ends the app."""
 SAFETY_CONDITIONS = _CONDITIONS.format(
-    plug="It is the only physical stop, and it\n    has not been tried on a moving belt yet.",
+    slowest=ftms.MIN_KMH,
     speed=f"The speed is {ftms.MIN_KMH} km/h, unless Stop from this app has already worked once.",
 )
 LONG_SAFETY_CONDITIONS = _CONDITIONS.format(
-    plug="It is the only physical stop.",
+    slowest=ftms.MIN_KMH,
     speed=f"You ran the short belt test first, at {ftms.MIN_KMH} km/h, and its Stop worked.",
 )
 STATUS_CONFIRMATION = "the belt is clear"
@@ -63,19 +65,18 @@ STATUS_CONDITIONS = f"""\
 This sends the REAL treadmill two questions, each up to {status_check.TRIES} times:
   {fitshow.STATUS_QUESTION.hex(" ")} ("what is your status?")
   {fitshow.RANGE_QUESTION.hex(" ")} ("what is your speed range?")
-They are not movement commands, but nobody has tried the second one on this
-treadmill. Go on only if all of this is true:
+They are not movement commands, and this treadmill has answered both before.
+Go on only if all of this is true:
   - Nobody is on the belt, and you are standing beside it.
   - The power plug is within arm's reach. It is the only way to stop the belt:
     this check cannot stop it.
 If the belt moves, pull the plug."""
-DEFAULT_SPEED, DEFAULT_HOLD = 1.0, 20.0
+DEFAULT_SPEED, DEFAULT_HOLD = ftms.MIN_KMH, 20.0
 # What --simulate can make the simulated treadmill do, and how.
 SIMULATED = {
     None: {},
     "countdown": {"countdown": 5},
     "ignores-speed": {"ignores_speed": True},
-    "mph": {"unit": fitshow.MPH},
     "unclear-unit": {"range_answer": b"\x50\x02\x50\x05\x00"},
     "no-unit": {"range_answer": None},
     "too-fast": {"speed_factor": 1.6},
@@ -235,15 +236,18 @@ def _confirm_real(speed: float, hold: float, cap: float, device: Device, long: b
     print()
     print(LONG_SAFETY_CONDITIONS if long else SAFETY_CONDITIONS)
     cap_units = ftms.cap_units(cap)
-    sent = min(ftms.speed_units(speed), cap_units) / 100
+    # The step that will be sent, as the write point works it out; not simply the lower of the two.
+    asked, highest = Decimal(ftms.speed_units(speed)) / 100, Decimal(cap_units) / 100
+    sent = fitshow.MPH.kmh(min(fitshow.MPH.nearest_steps(asked), fitshow.MPH.steps_within(highest)))
     print(f"Treadmill: {device.name or '(no name)'} ({device.address}).")
     if long:
-        print(f"The highest speed this test asks for is {sent:g} km/h; the cap is {cap_units / 100:g} km/h.")
-        print(f"It changes speed, pauses and starts again by itself, every {hold:g} s.")
-        print("In the pause the belt stands still for a while and then starts again by itself,")
-        print("so stay off it until the test says it is complete.")
+        print(f"The highest speed this test asks for is {sent:.1f} km/h; the cap is {cap_units / 100:g} km/h.")
+        print(f"It changes speed, asks for a pause and sends start again by itself, every {hold:g} s.")
+        print("This treadmill ignored the pause in an earlier run: the belt runs on. Start then set")
+        print(f"it back to its slowest speed, {ftms.MIN_KMH} km/h. Stay off the belt until the test says it is")
+        print("complete.")
     else:
-        print(f"Speed {sent:g} km/h for {hold:g} s; the cap is {cap_units / 100:g} km/h.")
+        print(f"Speed {sent:.1f} km/h for {hold:g} s; the cap is {cap_units / 100:g} km/h.")
     return input(f'Type "{CONFIRMATION}" to go on: ') == CONFIRMATION
 
 
@@ -364,7 +368,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_listen.set_defaults(func=cmd_listen)
 
     p_belt = sub.add_parser("belt-test", help="start, set a speed, hold it and stop, on a simulated treadmill")
-    p_belt.add_argument("--speed", type=float, help="km/h, in steps of 0.1 (default 1.0)")
+    p_belt.add_argument("--speed", type=float, help=f"km/h, in steps of 0.1, from {ftms.MIN_KMH} (default {DEFAULT_SPEED})")
     p_belt.add_argument("--hold", type=float, help="seconds to hold the speed (default 20)")
     p_belt.add_argument(
         "--long", action="store_true", help="the longer test: several speeds, pause and resume (about 90 s)"
@@ -373,7 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--simulate",
         choices=[name for name in SIMULATED if name],
         help="a simulated treadmill that drops speeds during a start countdown, ignores them, "
-        "counts them in mph, gives no clear speed unit, runs too fast, or starts again when Stop is repeated",
+        "gives no clear speed unit, runs too fast, or starts again when Stop is repeated",
     )
     p_belt.add_argument("--recordings", type=Path, default=Path("recordings"), help="folder for the recording")
     p_belt.add_argument("--real", action="store_true", help="move the REAL belt, after a typed confirmation")

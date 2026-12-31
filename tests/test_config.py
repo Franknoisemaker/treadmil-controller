@@ -53,7 +53,7 @@ def test_example_config_parses():
 
 
 @pytest.mark.parametrize("text, cap", [("", 10.0), ("[speed]\n", 10.0), ("[speed]\nmax_kmh = 5\n", 5.0),
-                                       ("[speed]\nmax_kmh = 1.0\n", 1.0), ("[speed]\nmax_kmh = 10\n", 10.0),
+                                       ("[speed]\nmax_kmh = 1.7\n", 1.7), ("[speed]\nmax_kmh = 10\n", 10.0),
                                        ("[speed]\nmax_kmh = 5.55\n", 5.5)])
 def test_speed_cap(tmp_path, text, cap):
     p = tmp_path / "config.toml"
@@ -65,7 +65,7 @@ def test_speed_cap(tmp_path, text, cap):
 @pytest.mark.parametrize(
     "text",
     ["speed = 5\n", "[speed\n", "[speed]\nmax_kmph = 5\n"]
-    + [f"[speed]\nmax_kmh = {v}\n" for v in ("10.1", "0.9", "nan", "inf", '"5"', "true", "-3", "1" + "0" * 400)],
+    + [f"[speed]\nmax_kmh = {v}\n" for v in ("10.1", "1.6", "1.0", "nan", "inf", '"5"', "true", "-3", "1" + "0" * 400)],
 )
 def test_bad_speed_cap(tmp_path, text):
     p = tmp_path / "config.toml"

@@ -1,8 +1,9 @@
 """A treadmill that exists only in memory: for rehearsals and tests.
 
 Commands and questions follow fitshow-bytes.md, readings ftms-bytes.md, and it can
-be told to misbehave. How it stops follows the recordings of 2026-12-30. Frames are
-named by their bytes; `SPEED` stands for any set-speed command.
+be told to misbehave. Speeds are kept and reported in 0.01 mph, as on the real one.
+How it stops follows the recordings of 2026-12-30. Frames are named by their bytes;
+`SPEED` stands for any set-speed command.
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ from treadmill import fitshow, ftms
 from treadmill.gatt import Char, Service, full_uuid, short_uuid
 
 SPEED = fitshow.SPEED
-RANGES = {fitshow.KMH: b"\x50\x02\x64\x0a\x00", fitshow.MPH: b"\x50\x02\x3e\x06\x01"}
+RANGE = b"\x50\x02\x64\x0a\x00"  # the real one's answer; it counts in tenths of a mile per hour
+START_SPEED = 100  # 0.01 mph; the belt starts at 1 mph
+METRES_PER_TICK = 1609.344 / 3600 / 100  # at 0.01 mph, in the one second that a tick counts for
 
 _CHANNELS = {
     fitshow.SERVICE: {fitshow.NOTIFY: ("notify",), fitshow.WRITE: ("write-without-response",)},
@@ -39,10 +42,9 @@ class SimulatedTreadmill:
         *,
         tick: float = 1.0,  # seconds between data frames; each one counts as one second
         latency: float = 0.02,  # seconds from a frame to its answer
-        unit: fitshow.SpeedUnit = fitshow.KMH,  # what it takes speed bytes for
-        range_answer: bytes | None = b"",  # a payload; empty: the one for `unit`; None: never answers
+        range_answer: bytes | None = RANGE,  # a payload; None: never answers
         state: int = fitshow.IDLE,  # before start
-        speed: int = 0,  # 0.01 km/h, before start
+        speed: int = 0,  # 0.01 mph, before start
         answers: str | None = "echo",  # to commands: "echo", "odd" bytes, a "status" frame, or None
         silent: Collection[bytes] = (),  # frames obeyed but never answered
         write_errors: Mapping[bytes, int] = {},  # frame -> how many writes raise
@@ -59,11 +61,10 @@ class SimulatedTreadmill:
         moves_after_stop: int = 0,  # ticks from the first Stop until the belt starts again by itself
         ignores_speed: bool = False,  # answers speeds, but never applies them
         speed_factor: float = 1.0,  # how much faster than asked the belt runs
-        slows_by: int = 200,  # 0.01 km/h per tick
+        slows_by: int = 200,  # 0.01 mph per tick
     ) -> None:
         self.tick, self.latency = tick, latency
-        self.unit = unit
-        self.range_answer = RANGES[unit] if range_answer == b"" else range_answer
+        self.range_answer = range_answer
         self.answers, self.silent = answers, set(silent)
         self.write_errors, self.hangs = dict(write_errors), dict(hangs)
         self.drop_on = drop_on
@@ -84,7 +85,7 @@ class SimulatedTreadmill:
         self.state = state  # while neither running nor counting down
         self.running = False
         self.counting = 0  # ticks left of a countdown under way
-        self.speed = speed  # 0.01 km/h
+        self.speed = speed  # 0.01 mph
         self.target = speed
         self.elapsed = 0
         self.distance = 0.0
@@ -166,7 +167,7 @@ class SimulatedTreadmill:
 
     def _obey(self, data: bytes) -> None:
         if data == fitshow.START:
-            self.target = self.target or ftms.MIN_UNITS
+            self.target = self.target or START_SPEED
             self._ends_in = self._repeat_starts_in = 0
             self._hides_restart = False
             if self.countdown and not self.running:
@@ -186,7 +187,7 @@ class SimulatedTreadmill:
             self.halt(fitshow.PAUSED)
             self._announce(b"\x02\x02")
         elif (steps := fitshow.target_steps(data)) is not None and self.running and not self.ignores_speed:
-            self.target = int(self.unit.kmh(steps) * 100)
+            self.target = steps * 10
             self._announce(b"\x05" + self.target.to_bytes(2, "little"))
 
     def _obey_stop(self) -> None:
@@ -235,11 +236,11 @@ class SimulatedTreadmill:
                 self.speed = self.target
                 self.elapsed += self.running  # the distance stays 0, as on the real one
             else:
-                # Speeds up by at most 1 km/h a second.
+                # Speeds up by at most 1 mph a second.
                 self.speed = max(self.speed - self.slows_by, min(self.speed + 100, goal))
                 if self.speed:
                     self.elapsed += 1
-                    self.distance += self.speed / 360
+                    self.distance += self.speed * METRES_PER_TICK
             if "speed" not in self.quiet:
                 self.send(ftms.DATA, self.data_frame())
             if self.counting:
@@ -258,7 +259,7 @@ class SimulatedTreadmill:
             if self._restart_in:
                 self._restart_in -= 1
                 if not self._restart_in:
-                    self.target = ftms.MIN_UNITS
+                    self.target = START_SPEED
                     self._ends_in = 0
                     self._run_belt()
 
@@ -281,9 +282,9 @@ class SimulatedFitShow:
         self,
         *,
         answer: bytes | None = fitshow.encode_frame(b"\x51\x00"),  # to the status; None: never answers
-        range_answer: bytes | None = fitshow.encode_frame(RANGES[fitshow.KMH]),
+        range_answer: bytes | None = fitshow.encode_frame(RANGE),
         tick: float = 1.0,  # seconds between data frames
-        speed: int = 0,  # 0.01 km/h, from the beginning
+        speed: int = 0,  # 0.01 mph, from the beginning
         moves_when_asked: bool = False,
         drops_when_asked: bool = False,
         services: list[Service] | None = None,
@@ -327,7 +328,7 @@ class SimulatedFitShow:
         if self.drops_when_asked:
             self._on_drop()
         if self.moves_when_asked:
-            self.speed = 100
+            self.speed = START_SPEED
         if answer is not None:
             self.send(fitshow.NOTIFY, answer)
 

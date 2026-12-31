@@ -9,7 +9,7 @@ import pytest
 
 from treadmill import fitshow, ftms
 from treadmill.control import PULL_THE_PLUG, CannotStart, CommandFailed, Controller, RunEnded, _Message
-from treadmill.fitshow import KMH, MPH, PAUSE, RANGE_QUESTION, START, STATUS_QUESTION, STOP
+from treadmill.fitshow import MPH, PAUSE, RANGE_QUESTION, START, STATUS_QUESTION, STOP
 from treadmill.recording import Recorder, load_recording
 from treadmill.simulator import SPEED, SimulatedTreadmill, key_of
 
@@ -34,6 +34,7 @@ def status(state):
 
 
 def data(units):
+    """A speed report; the units are the treadmill's own, 0.01 mph."""
     return b"\x84\x05" + units.to_bytes(2, "little") + bytes(11)
 
 
@@ -139,7 +140,7 @@ def test_every_frame_is_byte_exact_on_fff2_in_the_recording(tmp_path):
             r.c._record_to = recorder.write
             await r.c.learn()
             await r.c.start()
-            await r.c.set_speed(1.0)
+            await r.c.set_speed(1.6)
             await r.c.set_speed(10.0)
             await r.c.pause()
             await r.c.resume()
@@ -154,41 +155,77 @@ def test_every_frame_is_byte_exact_on_fff2_in_the_recording(tmp_path):
     assert {e["channel"] for e in sent} == {"fff2"}
     start = "02 53 01 00 00 00 00 00 00 00 00 52 03"
     assert [e["bytes"] for e in sent if e["kind"] == "command"] == [
-        start, "02 53 02 0a 00 5b 03", "02 53 02 64 00 35 03", "02 53 06 55 03", start, "02 53 03 50 03",
+        start, "02 53 02 0a 00 5b 03", "02 53 02 3e 00 6f 03", "02 53 06 55 03", start, "02 53 03 50 03",
     ]
     assert {e["bytes"] for e in sent if e["kind"] == "question"} == {"02 51 51 03", "02 50 02 52 03"}
-    assert [(e["unit"], e["bytes"]) for e in entries if e["kind"] == "unit"] == [("km/h", "02 50 02 64 0a 00 3c 03")]
+    assert [(e["unit"], e["bytes"]) for e in entries if e["kind"] == "unit"] == [("mph", "02 50 02 64 0a 00 3c 03")]
 
 
 # --- unit and cap ---
 
 
-@pytest.mark.parametrize("unit", [KMH, MPH], ids=lambda u: u.name)
-def test_no_speed_byte_is_above_the_cap_and_each_is_near_the_request(unit):
-    for cap in range(10, 101):
-        c = Controller(SimulatedTreadmill(), cap / 10)
-        c.start_attempted, c.unit = True, unit
-        for request in range(10, 121):
-            message = _Message(
-                fitshow.target_speed(unit.nearest_steps(Decimal(request) / 10)), asked_units=request * 10
-            )
-            c._check_command(message)
-            kmh = unit.kmh(fitshow.target_steps(message.data))
-            assert kmh <= Decimal(cap) / 10
+KMH_PER_STEP = Decimal("1.609344") / 10  # on purpose not the app's own conversion
+
+
+def checked(cap, steps, asked_units=None):
+    """What the write point makes of a set-speed frame: the byte, and what it said."""
+    said = []
+    c = Controller(SimulatedTreadmill(), cap, say=said.append)
+    c.start_attempted, c.unit = True, MPH
+    message = _Message(fitshow.target_speed(steps), asked_units=asked_units)
+    c._check_command(message)
+    return fitshow.target_steps(message.data), said
+
+
+def test_no_speed_byte_is_above_the_cap_and_each_is_near_the_request():
+    for cap in range(17, 101):
+        for request in range(16, 121):
+            nearest = min(range(256), key=lambda n: abs(n * KMH_PER_STEP - Decimal(request) / 10))
+            assert MPH.nearest_steps(Decimal(request) / 10) == nearest
+            steps, said = checked(cap / 10, nearest, request * 10)
+            assert 10 <= steps <= 62 and steps * KMH_PER_STEP <= Decimal(cap) / 10
+            assert len(said) == (steps < nearest) and all(f"lowered from {request / 10:g} to" in s for s in said)
             if request < cap:
-                assert abs(kmh - Decimal(request) / 10) <= Decimal("0.1")
+                assert abs(steps * KMH_PER_STEP - Decimal(request) / 10) <= Decimal("0.1")
+            if request > cap:
+                assert said
+
+
+def test_no_raw_frame_passes_the_cap():
+    for cap in range(17, 101):
+        for raw in range(10, 256):
+            steps, said = checked(cap / 10, raw)
+            assert steps * KMH_PER_STEP <= Decimal(cap) / 10 and steps <= 62
+            assert (steps, len(said)) == (raw, 0) or (steps < raw and "Speed lowered from" in said[0])
+            assert (steps + 1) * KMH_PER_STEP > Decimal(cap) / 10 or steps == raw  # no lower than needed
+
+
+@scenario(reports_set_speed=True, tick=0.005)
+async def test_the_belt_runs_at_every_speed_asked_for(r):
+    await r.c.start()
+    for tenths in range(16, 101):
+        n = len(r.sim.commands)
+        await r.c.set_speed(tenths / 10)
+        (sent,) = r.sim.commands[n:]
+        await r.until(lambda: r.sim.speed == r.sim.target == sent[3] * 10)
+        await r.until(lambda: r.c._speed == round(r.sim.speed * 1.609344))
+        assert abs(r.sim.speed / 100 * 1.609344 - tenths / 10) <= 0.1
+        assert abs(r.c.monitor.speed_kmh - tenths / 10) <= 0.1
+        assert r.c._too_fast_timer is None
+        if tenths in (16, 100):
+            assert sent == frame("53 02 0a 00" if tenths == 16 else "53 02 3e 00")
+    assert not any("lowered" in s for s in r.said)
+    r.c.check_running()
 
 
 @pytest.mark.parametrize(
-    "unit, cap, ask, written, lowered",
-    [
-        (KMH, 10, 12, "64", True), (KMH, 5, 1e9, "32", True), (KMH, 5, 5, "32", False), (KMH, 10, 2, "14", False),
-        (MPH, 10, 2, "0c", False), (MPH, 2.5, 2.5, "0f", True), (MPH, 1, 1, "06", False),
-    ],
+    "cap, ask, written, lowered",
+    [(10, 12, "3e", True), (10, 10, "3e", False), (5, 1e9, "1f", True), (5, 5, "1f", False), (10, 2, "0c", False),
+     (2.5, 2.5, "0f", True), (1.7, 1.7, "0a", True), (1.7, 1.6, "0a", False)],
 )
-def test_speed_is_converted_and_capped(unit, cap, ask, written, lowered):
+def test_speed_is_converted_and_capped(cap, ask, written, lowered):
     async def main():
-        async with Rig(cap=cap, unit=unit) as r:
+        async with Rig(cap=cap) as r:
             await r.c.start()
             await r.c.set_speed(ask)
             assert r.sim.commands[-1] == frame(f"53 02 {written} 00")
@@ -197,26 +234,42 @@ def test_speed_is_converted_and_capped(unit, cap, ask, written, lowered):
     asyncio.run(main())
 
 
-@scenario(cap=2.5, unit=MPH)
-async def test_lowering_is_told_in_kmh(r):
-    await r.c.start()
-    await r.c.set_speed(2.5)
-    assert "Speed lowered from 2.57 to 2.41 km/h: the cap is 2.5 km/h." in r.said
+@pytest.mark.parametrize(
+    "cap, ask, says",
+    [(10, 12, "Speed lowered from 12 to 9.98 km/h: the cap is 10 km/h."),
+     (5.4, 5.4, "Speed lowered from 5.4 to 5.31 km/h: the cap is 5.4 km/h.")],
+)
+def test_lowering_is_told_in_real_kmh(cap, ask, says):
+    async def main():
+        async with Rig(cap=cap) as r:
+            await r.c.start()
+            await r.c.set_speed(ask)
+            assert says in r.said
 
-
-@scenario(unit=MPH)
-async def test_mph_treadmill_reaches_the_speed_asked_for(r):
-    await r.c.start()
-    await r.c.set_speed(2.0)
-    await r.until(lambda: r.c._speed and abs(r.c._speed - 200) <= 10)
+    asyncio.run(main())
 
 
 @scenario(cap=5)
 async def test_raw_frame_over_the_cap_is_lowered(r):
     await r.c.start()
     await r.c.send(frame("53 02 ff 00"))
-    assert r.sim.commands[-1] == frame("53 02 32 00")
-    assert any("lowered from 25.5 to 5 km/h" in s for s in r.said)
+    assert r.sim.commands[-1] == frame("53 02 1f 00")
+    assert "Speed lowered from 41.04 to 4.99 km/h: the cap is 5 km/h." in r.said
+
+
+@scenario()
+async def test_commands_name_the_treadmills_own_unit(r):
+    await r.c.start()
+    await r.c.set_speed(1.6)
+    assert "-> set speed 1.61 km/h, 1 mph  (02 53 02 0a 00 5b 03)" in r.said
+
+
+@scenario()
+async def test_a_raw_speed_below_the_slowest_is_refused(r):
+    await r.c.start()
+    with pytest.raises(ftms.LimitError, match=r"the slowest speed is 1\.6 km/h \(1 mile per hour\)"):
+        await r.c.send(frame("53 02 09 00"))
+    assert r.sim.commands == [START]
 
 
 @scenario()
@@ -235,13 +288,13 @@ async def test_write_point_refuses_other_bytes(r):
 
 @scenario()
 async def test_no_command_goes_before_start(r):
-    for command in (r.c.pause, lambda: r.c.set_speed(1.0)):
+    for command in (r.c.pause, lambda: r.c.set_speed(1.6)):
         with pytest.raises(ValueError):
             await command()
     assert r.sim.commands == []
 
 
-@pytest.mark.parametrize("cap", [10.1, 0.9, float("nan"), "5", True])
+@pytest.mark.parametrize("cap", [10.1, 1.6, float("nan"), "5", True])
 def test_controller_refuses_a_bad_cap(cap):
     with pytest.raises(ftms.LimitError):
         Controller(SimulatedTreadmill(), cap)
@@ -257,7 +310,7 @@ def test_the_approved_limits_are_the_defaults():
 @scenario()
 async def test_an_unreadable_range_does_not_replace_a_readable_one(r):
     r.sim.send("fff1", RANGE_QUESTION)  # an echo of the question
-    assert r.c.unit is KMH
+    assert r.c.unit is MPH
     await r.c.start()
 
 
@@ -266,9 +319,9 @@ async def test_the_unit_does_not_change_after_start(r):
     await r.c.start()
     r.sim.send("fff1", frame("50 02 3e 06 01"))
     r.sim.send("fff1", RANGE_QUESTION)
-    assert r.c.unit is KMH
+    assert r.c.unit is MPH
     await r.c.set_speed(2.0)
-    assert r.sim.commands[-1] == frame("53 02 14 00")
+    assert r.sim.commands[-1] == frame("53 02 0c 00")
 
 
 # --- before start ---
@@ -277,7 +330,10 @@ async def test_the_unit_does_not_change_after_start(r):
 @pytest.mark.parametrize(
     "faults, says",
     [
-        ({"range_answer": bytes.fromhex("5002500500")}, "02 50 02 50 05 00 .* fits neither"),
+        ({"range_answer": bytes.fromhex("5002500500")}, "02 50 02 50 05 00 .* is not the known one"),
+        ({"range_answer": bytes.fromhex("50023e0601")}, "02 50 02 3e 06 01 .* is not the known one"),
+        ({"range_answer": bytes.fromhex("5002640a01")}, "is not the known one"),
+        ({"range_answer": bytes.fromhex("50025f0800")}, "is not the known one"),
         ({"range_answer": bytes.fromhex("5002640a")}, "cannot be read .02 50 02 64 0a"),
         ({"range_answer": bytes.fromhex("5002640a0000")}, "cannot be read"),
         ({"range_answer": None}, "did not say its speed range"),
@@ -290,7 +346,7 @@ async def test_the_unit_does_not_change_after_start(r):
         ({"state": 0x63}, "reports: unknown state 63"),
         ({"silent": {STATUS_QUESTION}}, "did not report its state"),
         ({"write_errors": {STATUS_QUESTION: 99}}, "did not report its state"),
-        ({"speed": 300, "slows_by": 0}, "may already be moving: the treadmill is set to 3 km/h"),
+        ({"speed": 300, "slows_by": 0}, "may already be moving: the treadmill is set to 4.8 km/h"),
         ({"tick": 60}, "does not report the speed it is set to"),
     ],
 )
@@ -367,7 +423,7 @@ def test_answers_are_shown_raw_and_never_end_the_test(answers, shown):
                 assert any(s.startswith(f"<- fff1  {shown}") for s in r.said)
             assert "State after 'start': running" in r.said
             await r.c.set_speed(2.0)
-            await r.until(lambda: r.c._speed == 200)
+            await r.until(lambda: r.c._speed == 193)  # 1.2 mph
 
     asyncio.run(main())
 
@@ -414,7 +470,7 @@ async def test_fitshow_states_win_in_the_named_state(r):
     r.c.on_data("2ad3", b"\x00\x0d")
     assert r.c.named_state == "idle"
     r.c.on_data("2acd", data(0))
-    assert r.said[-1] == "   2acd  set to 0.00 km/h, 0 m, 0 s  [idle]"
+    assert r.said[-1] == "   2acd  set to 0.0 km/h, 0 m, 0 s  [idle]"
 
 
 @scenario()
@@ -434,7 +490,7 @@ async def test_odd_frames_are_shown_raw_and_harmless(r):
 
 # --- writes that fail ---
 
-STEPS = [(START, "start"), (SPEED, "set speed 1 km/h"), (PAUSE, "pause")]
+STEPS = [(START, "start"), (SPEED, "set speed 1.61 km/h, 1 mph"), (PAUSE, "pause")]
 
 
 @pytest.mark.parametrize("fault", ["write_errors", "hangs"])
@@ -444,7 +500,7 @@ def test_a_failing_write_is_not_repeated_and_stop_follows(key, name, fault):
         async with Rig(**{fault: {key: 9}}) as r:
             with pytest.raises(CommandFailed, match=f"'{name}' could not be written"):
                 await r.c.start()
-                await r.c.set_speed(1.0)
+                await r.c.set_speed(1.6)
                 await r.c.pause()
             with pytest.raises(RunEnded):
                 await r.c.resume()
@@ -481,7 +537,7 @@ async def test_the_state_is_asked_for_all_the_time(r):
 
 async def reach(r, step):
     """Leave the run with `step` in flight; returns the unfinished command."""
-    todo = [r.c.start, lambda: r.c.set_speed(1.0), r.c.pause, r.c.resume]
+    todo = [r.c.start, lambda: r.c.set_speed(1.6), r.c.pause, r.c.resume]
     for command in todo[:step]:
         await command()
     before = len(r.sim.commands)
@@ -516,7 +572,7 @@ def test_stop_overtakes_a_command_in_flight_and_the_queue(step, fault):
             else:
                 r.sim.hangs[key] = 1
             before = len(r.sim.commands)
-            in_flight = asyncio.create_task([r.c.start, lambda: r.c.set_speed(1.0), r.c.pause, r.c.resume][step]())
+            in_flight = asyncio.create_task([r.c.start, lambda: r.c.set_speed(1.6), r.c.pause, r.c.resume][step]())
             await r.until(lambda: len(r.sim.commands) > before)
             queued = [asyncio.create_task(r.c.set_speed(s)) for s in (2.0, 3.0)]
             await asyncio.sleep(0.01)
@@ -1247,37 +1303,37 @@ async def test_a_belt_that_is_too_fast_is_stopped(r):
     await r.c.start()
     await r.c.set_speed(2.0)
     await r.until(lambda: r.stops())
-    assert "the treadmill is set to 3.2 km/h, but 2 km/h was asked for" in r.c.end_reason
+    assert "the treadmill is set to 3.1 km/h, but 2.0 km/h was asked for" in r.c.end_reason
     assert not r.c.stopped_by_owner
 
 
 @scenario(**QUIET, timeouts={"too_fast_time": 0.05, "fresh_for": 60})
 async def test_before_a_speed_was_asked_for_the_reference_is_the_lowest(r):
     await started(r, None)
-    r.sim.send("2acd", data(130))  # exactly 0.3 above is allowed
+    r.sim.send("2acd", data(118))  # 1.90 km/h: exactly 0.3 above is allowed
     assert r.c._too_fast_timer is None
-    r.sim.send("2acd", data(131))
+    r.sim.send("2acd", data(119))  # 1.92
     await r.until(lambda: r.c._ended.is_set())
-    assert "1.31 km/h, but 1 km/h" in r.c.end_reason
+    assert "1.9 km/h, but 1.6 km/h" in r.c.end_reason
 
 
 @scenario(**QUIET, cap=2.0, timeouts={"fresh_for": 60})
 async def test_the_reference_is_the_speed_after_the_cap(r):
     await started(r, 5.0)
-    r.sim.send("2acd", data(231))
+    r.sim.send("2acd", data(144))  # 2.32 km/h
     assert r.c._too_fast_timer is not None
-    r.sim.send("2acd", data(230))
+    r.sim.send("2acd", data(143))  # 2.30
     assert r.c._too_fast_timer is None
 
 
 @scenario(**QUIET, timeouts={"fresh_for": 60})
 async def test_slowing_down_is_not_too_fast_but_staying_there_is(r):
-    await started(r, 5.0)
-    r.sim.send("2acd", data(500))
-    await r.c.set_speed(1.0)
+    await started(r, 8.0)
+    r.sim.send("2acd", data(500))  # 8.05 km/h
+    await r.c.set_speed(1.6)
     r.sim.send("2acd", data(500))
     timer = r.c._too_fast_timer
-    for speed in (490, 480, 475, 470):  # each step of 0.1 begins the 3 s again
+    for speed in (490, 480, 475, 470):  # each 0.1 km/h slower begins the 3 s again
         before, timer = timer, None
         r.sim.send("2acd", data(speed))
         timer = r.c._too_fast_timer
@@ -1285,44 +1341,44 @@ async def test_slowing_down_is_not_too_fast_but_staying_there_is(r):
     for speed in (470, 480, 465, 490):  # does not get any slower
         r.sim.send("2acd", data(speed))
         assert r.c._too_fast_timer is timer
-    await r.c.set_speed(1.0)  # the same again changes nothing
+    await r.c.set_speed(1.6)  # the same again changes nothing
     assert r.c._too_fast_timer is timer
     r.c._too_fast()
-    assert "4.9 km/h, but 1 km/h" in r.c.end_reason
+    assert "7.9 km/h, but 1.6 km/h" in r.c.end_reason
 
 
 @scenario(**QUIET, timeouts={"fresh_for": 60})
 async def test_a_higher_request_ends_too_fast_when_it_fits(r):
-    await started(r, 1.0)
-    r.sim.send("2acd", data(160))
+    await started(r, 1.6)
+    r.sim.send("2acd", data(160))  # 2.57 km/h
     assert r.c._too_fast_timer
-    await r.c.set_speed(1.5)
+    await r.c.set_speed(2.4)
     assert r.c._too_fast_timer is None
 
 
 @scenario(**QUIET, timeouts={"fresh_for": 60})
 async def test_a_lower_request_begins_the_time_again(r):
     await started(r, 5.0)
-    r.sim.send("2acd", data(540))
+    r.sim.send("2acd", data(340))
     timer = r.c._too_fast_timer
     assert timer
-    await r.c.set_speed(1.0)
+    await r.c.set_speed(1.6)
     assert r.c._too_fast_timer is None and timer.cancelled()
-    r.sim.send("2acd", data(540))
+    r.sim.send("2acd", data(340))
     assert r.c._too_fast_timer not in (None, timer)
 
 
 @scenario(**QUIET, timeouts={"fresh_for": 60})
 async def test_a_belt_that_slows_down_slowly_is_not_too_fast(r):
-    await started(r, 5.0)
-    r.sim.send("2acd", data(500))
-    await r.c.set_speed(1.0)
+    await started(r, 8.0)
+    r.sim.send("2acd", data(500))  # 8.05 km/h
+    await r.c.set_speed(1.6)
     timer = None
-    for speed in range(490, 130, -10):  # each report begins the 3 s again, however many there are
+    for speed in range(490, 118, -10):  # each report begins the 3 s again, however many there are
         r.sim.send("2acd", data(speed))
         assert r.c._too_fast_timer not in (None, timer), speed
         timer = r.c._too_fast_timer
-    r.sim.send("2acd", data(130))  # within the limit
+    r.sim.send("2acd", data(118))  # within the limit
     assert r.c._too_fast_timer is None
     r.c.check_running()
 
@@ -1500,6 +1556,20 @@ def test_ignored_speed():
         assert not any(d[:1] == b"\x05" for ch, d in sent if ch == "2ada")
 
     drive(body, ignores_speed=True)
+
+
+def test_the_distance_grows_with_the_speed():
+    async def body(sim, sent):
+        await sim.write(fitshow.target_speed(20))  # 2 mph
+        while sim.speed != 200:
+            await asyncio.sleep(0.001)
+        distance, elapsed = sim.distance, sim.elapsed
+        while sim.elapsed < elapsed + 5:
+            await asyncio.sleep(0.001)
+        per_second = (sim.distance - distance) / (sim.elapsed - elapsed)
+        assert per_second == pytest.approx(2 * 1609.344 / 3600)
+
+    drive(body)
 
 
 def test_stop_repeated_while_stopping_restarts_it_as_in_the_capture():

@@ -98,7 +98,7 @@ def client(monkeypatch):
 
 def run(tmp_path, **kw):
     times = dict(watch_time=0.05, poll_interval=0.02, stop_try_timeout=1, learn_interval=0.2)
-    return belt_test.run(BleakLink("ADDR"), speed=1.0, hold=0.03, cap=10, recordings=tmp_path, **{**times, **kw})
+    return belt_test.run(BleakLink("ADDR"), speed=1.6, hold=0.03, cap=10, recordings=tmp_path, **{**times, **kw})
 
 
 def test_full_run_writes_without_response_to_the_fitshow_channel(client, tmp_path, capsys):

@@ -57,13 +57,13 @@ def test_an_answer_is_reported_and_recorded(tmp_path, capsys):
     code, entries = run(link, tmp_path)
     assert (code, link.questions, link.range_questions, link.connected) == (0, 1, 1, False)
     out = capsys.readouterr().out
-    assert "the FitShow channel answers. State: idle. Speed unit: km/h." in out
+    assert "the FitShow channel answers. State: idle. Speed unit: mph." in out
     assert "raw answer: 02 50 02 64 0a 00 3c 03" in out
     assert entries[0]["simulated"] is True
     assert [e["bytes"] for e in entries if e["kind"] == "question"] == ["02 51 51 03", "02 50 02 52 03"]
     assert {"02 51 00 51 03", "02 50 02 64 0a 00 3c 03"} == {e["bytes"] for e in entries if e.get("channel") == "fff1"}
-    assert [(e["unit"], e["bytes"]) for e in entries if e["kind"] == "unit"] == [("km/h", "02 50 02 64 0a 00 3c 03")]
-    assert entries[-1]["unit"] == "km/h"
+    assert [(e["unit"], e["bytes"]) for e in entries if e["kind"] == "unit"] == [("mph", "02 50 02 64 0a 00 3c 03")]
+    assert entries[-1]["unit"] == "mph"
     assert (entries[-1]["answered"], entries[-1]["belt_moved"], entries[-1]["exit"]) == (True, False, 0)
 
 
@@ -78,7 +78,8 @@ def test_no_status_is_asked_three_times_then_reported(tmp_path, capsys, answer):
 
 @pytest.mark.parametrize(
     "payload, asked, code, says",
-    [("50023e0601", 1, 0, "Speed unit: mph"), ("5002500500", 1, 1, "speed unit is not clear"),
+    [("5002640a00", 1, 0, "Speed unit: mph"), ("50023e0601", 1, 1, "speed unit is not clear"),
+     ("5002640a01", 1, 1, "speed unit is not clear"), ("5002500500", 1, 1, "speed unit is not clear"),
      ("5002640a", 3, 1, "raw answer: 02 50 02 64 0a 3c 03"), (None, 3, 1, "raw answer: none")],
 )
 def test_the_speed_range(tmp_path, capsys, payload, asked, code, says):
@@ -95,7 +96,7 @@ def test_an_unreadable_range_does_not_replace_a_readable_one(tmp_path, capsys):
             self.send("fff1", fitshow.RANGE_QUESTION)
 
     code, entries = run(EchoesTheQuestion(tick=0.01), tmp_path)
-    assert code == 0 and entries[-1]["unit"] == "km/h"
+    assert code == 0 and entries[-1]["unit"] == "mph"
     assert "raw answer: 02 50 02 64 0a 00 3c 03" in capsys.readouterr().out
 
 
@@ -240,3 +241,8 @@ def test_without_real_it_is_simulated(monkeypatch, extra, answer):
 
 def test_the_prompt_names_both_questions():
     assert "02 51 51 03" in cli.STATUS_CONDITIONS and "02 50 02 52 03" in cli.STATUS_CONDITIONS
+
+
+def test_the_prompt_says_that_both_questions_were_answered_before():
+    assert "has answered both before" in cli.STATUS_CONDITIONS
+    assert "tried" not in cli.STATUS_CONDITIONS and "within arm's reach" in cli.STATUS_CONDITIONS

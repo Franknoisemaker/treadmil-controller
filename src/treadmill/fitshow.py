@@ -13,6 +13,7 @@ from decimal import ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
 from functools import reduce
 from operator import xor
 
+from treadmill.ftms import KMH_PER_MPH
 from treadmill.gatt import Char, Service, short_uuid
 
 SERVICE = "fff0"
@@ -67,7 +68,7 @@ PAUSE = encode_frame(b"\x53\x06")
 
 
 def target_speed(steps: int) -> bytes:
-    """A set-speed command; what one step is depends on the treadmill's `SpeedUnit`."""
+    """A set-speed command; one step is a tenth of a mile per hour."""
     return encode_frame(SPEED + bytes([steps, 0]))
 
 
@@ -133,24 +134,24 @@ class SpeedUnit:
         return min(255, int((kmh / self.kmh_per_step).quantize(Decimal(1), ROUND_FLOOR)))
 
 
-KMH = SpeedUnit("km/h", Decimal("0.1"), 10)
-MPH = SpeedUnit("mph", Decimal("0.1609344"), 6)
+MPH = SpeedUnit("mph", KMH_PER_MPH / 10, 10)
+# The only range answer whose unit is known: the owner timed the belt (docs/hardware/fs-9f1b07.md).
+_KNOWN_RANGE = (100, 10, 0)
 
 
 @dataclass(frozen=True)
 class SpeedRange:
     highest: int
     lowest: int
-    unit_byte: int  # its meaning is not documented, so it is shown but not used
+    unit_byte: int  # its meaning is not documented
 
     @property
     def unit(self) -> SpeedUnit | None:
-        """Told by the numbers, as this treadmill does 1.0 to 10.0 km/h; None when they fit neither."""
-        if 95 <= self.highest <= 105 and 8 <= self.lowest <= 12:
-            return KMH
-        if 60 <= self.highest <= 64 and 5 <= self.lowest <= 7:
-            return MPH
-        return None
+        """Miles per hour for the one known answer; None, so no start, for any other.
+
+        The numbers themselves do not tell the unit: 1.0 to 10.0 looks like km/h.
+        """
+        return MPH if (self.highest, self.lowest, self.unit_byte) == _KNOWN_RANGE else None
 
 
 def is_range(raw: bytes) -> bool:

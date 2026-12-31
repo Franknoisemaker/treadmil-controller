@@ -14,7 +14,7 @@ import pytest
 from treadmill import belt_test, cli, fitshow
 from treadmill.control import Controller
 from treadmill.devices import Device
-from treadmill.fitshow import MPH, PAUSE, QUESTIONS, RANGE_QUESTION, START, STATUS_QUESTION, STOP
+from treadmill.fitshow import PAUSE, QUESTIONS, RANGE_QUESTION, START, STATUS_QUESTION, STOP
 from treadmill.recording import load_recording, replay
 from treadmill.simulator import SPEED, SimulatedTreadmill, key_of
 
@@ -36,7 +36,7 @@ def status(state):
     return fitshow.encode_frame(bytes([0x51, state]))
 
 
-def rehearse(tmp_path, *, speed=1.0, hold=0.03, cap=10.0, timeouts={}, sim=None, unplug=1, base=FAST, **faults):
+def rehearse(tmp_path, *, speed=1.6, hold=0.03, cap=10.0, timeouts={}, sim=None, unplug=1, base=FAST, **faults):
     """Returns (exit code, simulator, recording entries).
 
     The owner pulls the plug at the `unplug`-th advice to do so.
@@ -90,26 +90,27 @@ def test_rehearsal(tmp_path, capsys):
     assert code == 0
     assert out.startswith("SIMULATED")
     assert commands(entries) == [STARTS, speed(10), STOPS]
-    for name in ("start", "set speed 1 km/h", "stop"):
+    for name in ("start", "set speed 1.61 km/h, 1 mph", "stop"):
         assert f"-> {name}  (" in out
-    assert "State after 'start': running" in out and "State after 'set speed 1 km/h': running" in out
+    assert "State after 'start': running" in out and "State after 'set speed 1.61 km/h, 1 mph': running" in out
+    assert "   2acd  set to 1.6 km/h" in out and "set to 1.0" not in out
     assert out.index("Stop seems to have worked") < out.index("Stopped: ") < out.index("The belt test is complete.")
     check_recording(entries)
     # Echoes, states and the range, in raw bytes; the unit; the speeds.
     answers = [e["bytes"] for e in entries if e["kind"] == "answer" and e["channel"] == "fff1"]
     assert {STARTS, speed(10), STOPS, "02 51 00 51 03", "02 51 03 52 03", "02 51 04 55 03"} < set(answers)
-    assert [(e["unit"], e["bytes"]) for e in entries if e["kind"] == "unit"] == [("km/h", "02 50 02 64 0a 00 3c 03")]
+    assert [(e["unit"], e["bytes"]) for e in entries if e["kind"] == "unit"] == [("mph", "02 50 02 64 0a 00 3c 03")]
     assert any(e["bytes"].startswith("84 05 64 00") for e in entries if e.get("channel") == "2acd")
     end = entries[-1]
-    assert (end["stop_confirmed"], end["state"], end["fitshow_state"], end["unit"]) == (True, "idle", "ended", "km/h")
+    assert (end["stop_confirmed"], end["state"], end["fitshow_state"], end["unit"]) == (True, "idle", "ended", "mph")
 
 
-def test_rehearsal_in_mph(tmp_path):
-    code, _, entries = rehearse(tmp_path, speed=2.0, hold=0.3, unit=MPH)
-    assert code == 0 and commands(entries)[1] == speed(12) and entries[-1]["unit"] == "mph"
+def test_the_belt_moves_at_the_speed_asked_for(tmp_path):
+    code, _, entries = rehearse(tmp_path, speed=3.2, hold=0.3)
+    assert code == 0 and commands(entries)[1] == speed(20) and entries[-1]["unit"] == "mph"
     before_stop = entries[: next(i for i, e in enumerate(entries) if e["kind"] == "command" and e["bytes"] == STOPS)]
     last = [e["bytes"] for e in before_stop if e.get("channel") == "2acd"][-1]
-    assert abs(int.from_bytes(bytes.fromhex(last)[2:4], "little") - 200) <= 10
+    assert last.startswith("84 05 c8 00")  # raw in the recording: 2 mph
 
 
 class IgnoresStart(SimulatedTreadmill):
@@ -134,17 +135,18 @@ def test_ctrl_c_on_a_treadmill_that_ignores_start_keeps_its_exit_code(tmp_path):
     assert code == 0 and entries[-1]["outcome"] == "you stopped it"
 
 
-@pytest.mark.parametrize("cap, written", [(10, 100), (5, 50)])
-def test_over_cap_request(tmp_path, capsys, cap, written):
+@pytest.mark.parametrize("cap, written, kmh", [(10, 62, "9.98"), (5, 31, "4.99")])
+def test_over_cap_request(tmp_path, capsys, cap, written, kmh):
     code, _, entries = rehearse(tmp_path, speed=12, cap=cap)
     assert code == 0 and commands(entries)[1] == speed(written)
-    assert f"lowered from 12 to {cap} km/h" in capsys.readouterr().out
+    assert f"lowered from 12 to {kmh} km/h: the cap is {cap} km/h" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
     "faults, says",
     [
-        ({"range_answer": bytes.fromhex("5002500500")}, "(02 50 02 50 05 00 07 03) fits neither km/h nor mph"),
+        ({"range_answer": bytes.fromhex("5002500500")}, "(02 50 02 50 05 00 07 03) is not the known one"),
+        ({"range_answer": bytes.fromhex("50023e0601")}, "is not the known one"),
         ({"range_answer": bytes.fromhex("5002640a")}, "cannot be read"),
         ({"range_answer": None}, "did not say its speed range"),
         ({"state": 0x05}, "reports: error"), ({"state": 0x06}, "reports: stopped by the safety key"),
@@ -164,7 +166,7 @@ def test_no_start_when_the_treadmill_does_not_allow_it(tmp_path, capsys, faults,
     check_recording(entries)
 
 
-@pytest.mark.parametrize("fault, key, name", [("write_errors", START, "start"), ("hangs", SPEED, "set speed 1 km/h")])
+@pytest.mark.parametrize("fault, key, name", [("write_errors", START, "start"), ("hangs", SPEED, "set speed 1.61 km/h, 1 mph")])
 def test_failures_name_the_command_and_stop(tmp_path, capsys, fault, key, name):
     code, sim, entries = rehearse(tmp_path, **{fault: {key: 9}})
     out = capsys.readouterr().out
@@ -238,7 +240,7 @@ def test_a_belt_that_is_too_fast(tmp_path, capsys):
     code, _, entries = rehearse(tmp_path, hold=30, speed_factor=1.6, timeouts={"too_fast_time": 0.05})
     out = capsys.readouterr().out
     assert code == 1 and commands(entries) == [STARTS, speed(10), STOPS]
-    assert "the treadmill is set to 1.6 km/h, but 1 km/h was asked for" in out and entries[-1]["stop_confirmed"] is True
+    assert "the treadmill is set to 2.6 km/h, but 1.6 km/h was asked for" in out and entries[-1]["stop_confirmed"] is True
 
 
 def test_plug_warning_survives_a_closed_output(tmp_path, monkeypatch, capsys):
@@ -268,7 +270,7 @@ def test_cancelling_the_test_during_the_hold_still_stops():
 
     async def main():
         test = asyncio.create_task(
-            belt_test.run_test(sim, speed=1.0, hold=30, cap=10.0, say=lambda text: None,
+            belt_test.run_test(sim, speed=1.6, hold=30, cap=10.0, say=lambda text: None,
                                record=lambda kind, *a, **extra: entries.append((kind, extra)), **FAST)
         )
         async with asyncio.timeout(5):
@@ -519,25 +521,43 @@ def test_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(belt_test, "run", lambda link, **k: seen.update(k, link=link) or 0)
     assert cli.main(["belt-test"]) == 0
     assert isinstance(seen["link"], SimulatedTreadmill)
-    assert (seen["speed"], seen["hold"], seen["cap"]) == (1.0, 20.0, 10.0)
+    assert (seen["speed"], seen["hold"], seen["cap"]) == (1.6, 20.0, 10.0)
 
 
 def test_cli_run_with_config_cap(quick_cli, tmp_path):
     (tmp_path / "config.toml").write_text("[speed]\nmax_kmh = 5\n")
     assert cli.main(["belt-test", "--speed", "12", "--hold", "0"]) == 0
-    assert quick_cli[0].commands[1] == fitshow.target_speed(50)
+    assert quick_cli[0].commands[1] == fitshow.target_speed(31)
     assert len(list((tmp_path / "recordings").iterdir())) == 1
 
 
 @pytest.mark.parametrize(
     "argv",
-    [["--speed", "0.9"], ["--speed", "nan"], ["--speed", "1.25"], ["--hold", "-1"], ["--hold", "nan"],
+    [["--speed", "1.5"], ["--speed", "nan"], ["--speed", "2.25"], ["--hold", "-1"], ["--hold", "nan"],
      ["--hold", "inf"], ["--name", "LJJ-071B9F"], ["--index", "0"]],
 )
 def test_bad_request(quick_cli, tmp_path, capsys, argv):
     assert cli.main(["belt-test", *argv]) == 1
     assert "Nothing was sent" in capsys.readouterr().out
     assert quick_cli == [] and list(tmp_path.iterdir()) == []
+
+
+SLOWEST = "the slowest speed is 1.6 km/h (1 mile per hour)"
+
+
+def test_a_speed_or_cap_below_the_slowest_names_it(quick_cli, tmp_path, capsys):
+    assert cli.main(["belt-test", "--speed", "1.5"]) == 1
+    assert SLOWEST in capsys.readouterr().out and list(tmp_path.iterdir()) == []
+    (tmp_path / "config.toml").write_text("[speed]\nmax_kmh = 1.6\n")
+    assert cli.main(["belt-test"]) == 1
+    out = capsys.readouterr().out
+    assert SLOWEST in out and "Nothing was sent" in out
+    assert quick_cli == [] and [p.name for p in tmp_path.iterdir()] == ["config.toml"]
+
+
+def test_cli_without_a_speed_sends_1_mph(quick_cli):
+    assert cli.main(["belt-test", "--hold", "0.1"]) == 0
+    assert quick_cli[0].commands == [START, bytes.fromhex("0253020a005b03"), STOP]
 
 
 def test_bad_cap_stops_belt_test_but_not_scan(quick_cli, tmp_path, monkeypatch, capsys):
@@ -610,8 +630,15 @@ def real(monkeypatch, tmp_path):
 ARGV = ["belt-test", "--real", "--name", "LJJ-071B9F", "--hold", "0"]
 NEW_CONDITIONS = (
     "cannot notice a belt that runs too fast", "says it is set to", "If Bluetooth drops, the belt runs on",
-    "a change of speed, pause, resume,\n    and Stop during the start countdown",
+    "Stop during the start countdown has never been tried", "It has stopped\n    the moving belt before",
+    "measured only at\n    its slowest, 1.6 km/h",
 )
+
+
+def check_nothing_known_is_called_untried(text):
+    """Only Stop during the countdown is still untried."""
+    assert text.count("never") == 1 and "has not been tried" not in text and "nobody has tried" not in text
+    assert "1.0 km/h" not in text and "1.5 km/h" not in text
 
 
 def test_the_confirmation_text_has_not_changed():
@@ -623,7 +650,7 @@ def test_real_confirmed(real, tmp_path, capsys):
     out = capsys.readouterr().out
     assert real.links == ["ADDR-1"]
     for condition in ("beside the belt, not on it", "within arm's reach", "never been tried on this treadmill",
-                      "Stop may not work", "1.0 km/h", *NEW_CONDITIONS):
+                      "Stop may not work", "The speed is 1.6 km/h", *NEW_CONDITIONS):
         assert condition in out
     assert out.index("THIS WILL MOVE") < out.index("REAL treadmill")
     (path,) = (tmp_path / "recordings").iterdir()
@@ -639,12 +666,13 @@ def test_real_index_picks_that_device(real, monkeypatch, capsys):
     assert real.links == ["ADDR-2"] and "Treadmill: LJJ-OTHER (ADDR-2)." in capsys.readouterr().out
 
 
-def test_real_confirmation_shows_the_speed_that_will_be_sent(real, tmp_path, capsys):
-    (tmp_path / "config.toml").write_text("[speed]\nmax_kmh = 5\n")
+@pytest.mark.parametrize("cap, sent", [(5, "5.0"), (5.4, "5.3")])
+def test_real_confirmation_shows_the_speed_that_will_be_sent(real, tmp_path, capsys, cap, sent):
+    (tmp_path / "config.toml").write_text(f"[speed]\nmax_kmh = {cap}\n")
     real.answer = ""
     assert cli.main([*ARGV, "--speed", "12"]) == 1
     out = capsys.readouterr().out
-    assert "Speed 5 km/h for 0 s; the cap is 5 km/h." in out and "12" not in out
+    assert f"Speed {sent} km/h for 0 s; the cap is {cap} km/h." in out and "12" not in out
 
 
 @pytest.mark.parametrize(
@@ -668,7 +696,7 @@ def test_real_without_a_terminal(real, monkeypatch, capsys, stdin, stdout):
 
 
 def test_real_checks_limits_before_scanning(real):
-    assert cli.main([*ARGV, "--speed", "0.9"]) == 1
+    assert cli.main([*ARGV, "--speed", "1.5"]) == 1
     assert real.scans == [] and real.links == []
 
 
@@ -679,10 +707,10 @@ def test_real_device_not_found(real, capsys):
 
 # --- the longer test ---
 
-LONG = [STARTS, speed(20), speed(20), speed(15), PAUSES, STARTS, STOPS]
+LONG = [STARTS, speed(15), speed(15), speed(12), PAUSES, STARTS, STOPS]
 STEPS = [
-    "1: start", "2: ask for 2.0 km/h right after start", "3: ask for 2.0 km/h again",
-    "4: ask for 1.5 km/h", "5: pause", "6: resume", "7: stop",
+    "1: start", "2: ask for 2.4 km/h right after start", "3: ask for 2.4 km/h again",
+    "4: ask for 2.0 km/h", "5: pause", "6: resume", "7: stop",
 ]
 
 
@@ -721,13 +749,14 @@ def step_titles(entries):
 
 
 def last_speeds(entries):
-    """By step: the last speed reported before the next step began."""
+    """By step: the last speed reported before the next step began, in real km/h."""
     speeds, step = {}, None
     for e in entries:
         if e["kind"] == "step":
             step = e["step"]
         elif e["kind"] == "notification" and e["channel"] == "2acd" and step:
-            speeds[step] = int.from_bytes(bytes.fromhex(e["bytes"])[2:4], "little") / 100
+            raw = int.from_bytes(bytes.fromhex(e["bytes"])[2:4], "little")
+            speeds[step] = round(raw / 100 * 1.609344, 1)
     return speeds
 
 
@@ -739,8 +768,8 @@ def test_longer_test(tmp_path, capsys):
     assert step_titles(entries) == STEPS
     assert [e["step"] for e in entries if e["kind"] == "command"] == STEPS
     at = -1
-    for title, name in zip(STEPS, ("start", "set speed 2 km/h", "set speed 2 km/h",
-                                   "set speed 1.5 km/h", "pause", "resume", "stop")):
+    for title, name in zip(STEPS, ("start", "set speed 2.41 km/h, 1.5 mph", "set speed 2.41 km/h, 1.5 mph",
+                                   "set speed 1.93 km/h, 1.2 mph", "pause", "resume", "stop")):
         for text in (f"Step {title[0]} of 7: {title[3:]}\n", f"-> {name}  (", f"State after '{name}': "):
             at = out.index(text, at + 1)
     assert out.count("Holding for") == 5
@@ -759,34 +788,27 @@ def test_longer_test_holds_after_steps_2_to_6(tmp_path):
 
 @pytest.mark.parametrize(
     "simulate, first, second, slower",
-    [(None, 2.0, 2.0, 1.5), ("countdown", 1.0, 2.0, 1.5), ("ignores-speed", 1.0, 1.0, 1.0)],
+    [(None, 2.4, 2.4, 1.9), ("countdown", 1.6, 2.4, 1.9), ("ignores-speed", 1.6, 1.6, 1.6)],
 )
 def test_recordings_tell_dropped_from_ignored(tmp_path, simulate, first, second, slower):
     code, _, entries = rehearse_long(tmp_path, hold=0.25, **cli.SIMULATED[simulate])
     speeds = last_speeds(entries)
     assert code == 0 and (speeds[STEPS[1]], speeds[STEPS[2]]) == (first, second)
     assert [speeds[s] for s in STEPS[3:6]] == [slower, 0, slower]  # changed, paused, resumed
-    assert [e["bytes"] for e in entries if e["kind"] == "answer"].count(speed(20)) == 2  # answered all the same
-
-
-def test_longer_test_in_mph_reaches_the_speeds_asked_for(tmp_path):
-    code, _, entries = rehearse_long(tmp_path, hold=0.25, unit=MPH)
-    speeds = last_speeds(entries)
-    assert code == 0
-    for step, asked in ((1, 2.0), (2, 2.0), (3, 1.5), (5, 1.5)):
-        assert abs(speeds[STEPS[step]] - asked) <= 0.1
+    assert [e["bytes"] for e in entries if e["kind"] == "answer"].count(speed(15)) == 2  # answered all the same
 
 
 def test_longer_test_under_a_low_cap(tmp_path, capsys):
-    code, _, entries = rehearse_long(tmp_path, cap=1.5)
-    assert code == 0 and commands(entries)[1:4] == [speed(15)] * 3
+    code, _, entries = rehearse_long(tmp_path, cap=2.0)
+    assert code == 0 and commands(entries)[1:4] == [speed(12)] * 3
     out = capsys.readouterr().out
-    assert out.count("lowered from 2 to 1.5 km/h") == 2
-    assert "Longer test: up to 1.5 km/h, cap 1.5 km/h" in out
+    assert out.count("lowered from 2.4 to 1.93 km/h") == 2
+    assert "Longer test: up to 2 km/h, cap 2 km/h" in out
 
 
 @pytest.mark.parametrize("fault", ["hangs", "write_errors"])
-@pytest.mark.parametrize("n, name", [(2, "set speed 2 km/h"), (3, "set speed 2 km/h"), (4, "set speed 1.5 km/h"),
+@pytest.mark.parametrize("n, name", [(2, "set speed 2.41 km/h, 1.5 mph"), (3, "set speed 2.41 km/h, 1.5 mph"),
+                                     (4, "set speed 1.93 km/h, 1.2 mph"),
                                      (5, "pause"), (6, "resume")])
 def test_longer_test_ends_at_a_failure(tmp_path, capsys, n, name, fault):
     code, sim, entries = rehearse_long(tmp_path, sim=FaultAt(n, fault))
@@ -894,7 +916,7 @@ def test_no_step_begins_once_the_run_has_ended(tmp_path, monkeypatch, turns):
 def test_the_short_tests_recording_has_no_steps(tmp_path):
     _, _, entries = rehearse(tmp_path)
     assert not any("step" in e for e in entries) and "test" not in entries[0]
-    assert entries[0]["speed_kmh"] == 1.0
+    assert entries[0]["speed_kmh"] == 1.6
 
 
 @pytest.fixture
@@ -902,8 +924,7 @@ def no_hold(monkeypatch):
     monkeypatch.setattr(belt_test, "LONG_HOLD", 0.0)
 
 
-@pytest.mark.parametrize("simulate, made", [(None, (0, False)), ("countdown", (5, False)), ("ignores-speed", (0, True)),
-                                            ("mph", (0, False))])
+@pytest.mark.parametrize("simulate, made", [(None, (0, False)), ("countdown", (5, False)), ("ignores-speed", (0, True))])
 def test_cli_long(monkeypatch, tmp_path, simulate, made):
     seen = {}
     monkeypatch.chdir(tmp_path)
@@ -911,7 +932,6 @@ def test_cli_long(monkeypatch, tmp_path, simulate, made):
     assert cli.main(["belt-test", "--long", *(["--simulate", simulate] if simulate else [])]) == 0
     assert seen["long"] is True and seen["hold"] == 15.0
     assert (seen["link"].countdown, seen["link"].ignores_speed) == made
-    assert (seen["link"].unit is MPH) == (simulate == "mph")
 
 
 def test_cli_long_runs(quick_cli, no_hold):
@@ -957,7 +977,7 @@ def test_four_ctrl_c_on_a_treadmill_that_a_repeated_stop_restarts(tmp_path, caps
     assert entries[-1]["stop_confirmed"] is True and entries[-1]["stop_trouble"] is None
     assert "Stop was accepted" in out and out.count("Stop is not sent again") >= 2
     assert out.index("Stopped: ") < out.index(belt_test.CHECK_THE_BELT) < out.index("Recording:")
-    assert "   2acd  set to 1.00 km/h" in out
+    assert "   2acd  set to 1.6 km/h" in out
 
 
 def test_a_whole_restart_is_stopped_again_and_exits_1(tmp_path, capsys):
@@ -985,7 +1005,7 @@ def test_a_whole_restart_is_stopped_again_and_exits_1(tmp_path, capsys):
     assert "after Stop was accepted, the treadmill reports: a start countdown" in entries[-1]["stop_trouble"]
 
 
-@pytest.mark.parametrize("simulate, code", [("mph", 0), ("unclear-unit", 1), ("no-unit", 1), ("too-fast", 1)])
+@pytest.mark.parametrize("simulate, code", [("countdown", 0), ("unclear-unit", 1), ("no-unit", 1), ("too-fast", 1)])
 def test_simulated_units_and_speeds(monkeypatch, tmp_path, simulate, code):
     sims = []
     monkeypatch.chdir(tmp_path)
@@ -995,7 +1015,7 @@ def test_simulated_units_and_speeds(monkeypatch, tmp_path, simulate, code):
         lambda **k: sims.append(SimulatedTreadmill(tick=0.01, latency=0.002, **k)) or sims[-1],
     )
     assert cli.main(["belt-test", "--hold", "0.3", "--simulate", simulate]) == code
-    assert (START in sims[0].writes) == (simulate in ("mph", "too-fast"))
+    assert (START in sims[0].writes) == (simulate in ("countdown", "too-fast"))
 
 
 @pytest.mark.parametrize("simulate, line", [("countdown", "SIMULATED treadmill (countdown): "),
@@ -1017,7 +1037,7 @@ def test_real_short_prompt_keeps_its_own_safety_text(real, capsys):
     real.answer = ""
     assert cli.main(ARGV) == 1
     out = capsys.readouterr().out
-    assert "has not been tried on a moving belt yet" in out
+    check_nothing_known_is_called_untried(out)
     assert "unless Stop from this app has already worked once" in out
     assert "its Stop worked" not in out
     assert all(c in out for c in NEW_CONDITIONS) and "Stop may not work" in out
@@ -1026,18 +1046,18 @@ def test_real_short_prompt_keeps_its_own_safety_text(real, capsys):
 LONG_ARGV = ["belt-test", "--real", "--long", "--name", "LJJ-071B9F"]
 
 
-@pytest.mark.parametrize("cap, highest", [(10, "2"), (1.5, "1.5")])
+@pytest.mark.parametrize("cap, highest", [(10, "2.4"), (1.7, "1.6")])
 def test_real_long_confirmed(real, no_hold, tmp_path, capsys, cap, highest):
     (tmp_path / "config.toml").write_text(f"[speed]\nmax_kmh = {cap}\n")
     assert cli.main(LONG_ARGV) == 0
     before, after = capsys.readouterr().out.split("REAL treadmill")
     assert f"The highest speed this test asks for is {highest} km/h; the cap is {cap} km/h." in before
-    assert "You ran the short belt test first, at 1.0 km/h, and its Stop worked" in before
+    assert "You ran the short belt test first, at 1.6 km/h, and its Stop worked" in before
     assert all(c in before for c in NEW_CONDITIONS) and "Stop may not work" in before
     assert "beside the belt, not on it" in before and "within arm's reach" in before
-    assert "has not been tried on a moving belt yet" not in before
-    assert "stands still for a while and then starts again by itself" in before
-    assert "stay off it until the test says it is complete" in before
+    check_nothing_known_is_called_untried(before)
+    assert "ignored the pause in an earlier run: the belt runs on" in before and "stands still" not in before
+    assert "Stay off the belt until the test says it is\ncomplete" in before
     assert real.links == ["ADDR-1"] and "Step 7 of 7: stop" in after
 
 

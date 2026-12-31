@@ -14,6 +14,10 @@
 # name_prefixes = ["FS-", "LJJ-"]
 
 [speed]
-# The highest speed the app may ever send, from 1.0 to 10.0 km/h (default 10.0).
-# A higher request is lowered to this.
+# The highest speed the app may ever send, from 1.7 to 10.0 real km/h (default 10.0).
+# It is first rounded down to 0.1 km/h. A higher request is lowered to the fastest step
+# of the treadmill that is not above this; a step is 0.1 mile per hour, about 0.16 km/h.
+# A request equal to this is lowered too when its nearest step is above it: 5.4 with a
+# cap of 5.4 becomes 5.31. The slowest step is 1 mile per hour, slightly more than
+# 1.6 km/h.
 # max_kmh = 6.0

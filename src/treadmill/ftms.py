@@ -3,7 +3,10 @@
 Pure protocol code: bytes in, readings out, no Bluetooth. Only for reading: the
 treadmill refuses control over FTMS, so commands go over FitShow. Every value
 comes from ftms-bytes.md in the "Drive the treadmill" epic, which also says how
-far each one can be trusted. Numbers are little-endian; speeds are 0.01 km/h.
+far each one can be trusted. Numbers are little-endian.
+
+This treadmill reports speeds in 0.01 mph, although FTMS prescribes 0.01 km/h. They
+are converted here, so every speed that leaves this module is a real km/h.
 """
 
 from __future__ import annotations
@@ -19,10 +22,16 @@ DATA = "2acd"  # speed, distance, time, about once a second
 TRAINING_STATUS = "2ad3"
 MACHINE_STATUS = "2ada"
 
-MIN_KMH = 1.0
+KMH_PER_MPH = Decimal("1.609344")
+
+# Limits for requests, in real km/h; the units are 0.01 km/h.
+MIN_KMH = 1.6  # the treadmill's 1 mph, which is slightly more
+MIN_CAP_KMH = 1.7  # so a cap of 1.6 would leave no speed at all
 MAX_KMH = 10.0
-MIN_UNITS = 100
-STEP_UNITS = 10  # the treadmill moves in 0.1 km/h steps
+MIN_UNITS = 160
+MIN_CAP_UNITS = 170
+STEP_UNITS = 10  # speeds are asked for in steps of 0.1 km/h
+SLOWEST = f"the slowest speed is {MIN_KMH} km/h (1 mile per hour)"
 UINT16_MAX = 0xFFFF
 
 
@@ -43,13 +52,13 @@ def _number(value: object, what: str) -> Decimal:
 
 
 def speed_units(kmh: float) -> int:
-    """A requested speed in 0.01 km/h. Refuses below 1.0 km/h and off the 0.1 step.
+    """A requested speed in 0.01 km/h. Refuses below 1.6 km/h and off the 0.1 step.
 
     There is no upper limit here: the cap is enforced where commands are written.
     """
     units = _number(kmh, "The speed") * 100
     if units < MIN_UNITS:
-        raise LimitError(f"The speed must be at least {MIN_KMH} km/h, not {kmh}")
+        raise LimitError(f"The speed cannot be {kmh} km/h: {SLOWEST}")
     if units >= UINT16_MAX:
         return UINT16_MAX  # absurd, but it still reaches the cap
     if units % STEP_UNITS:
@@ -58,10 +67,15 @@ def speed_units(kmh: float) -> int:
 
 
 def cap_units(kmh: float) -> int:
-    """The speed cap in 0.01 km/h, rounded down to a step the treadmill has."""
+    """The speed cap in 0.01 km/h, rounded down to a step of 0.1 km/h."""
     units = _number(kmh, "The speed cap") * 100
-    if not MIN_UNITS <= units <= int(MAX_KMH * 100):
-        raise LimitError(f"The speed cap must be from {MIN_KMH} to {MAX_KMH} km/h, not {kmh}")
+    if units < MIN_CAP_UNITS:
+        raise LimitError(
+            f"The speed cap cannot be {kmh} km/h: {SLOWEST}, and 1 mile per hour is slightly more "
+            f"than {MIN_KMH} km/h, so the cap must be at least {MIN_CAP_KMH} km/h"
+        )
+    if units > int(MAX_KMH * 100):
+        raise LimitError(f"The speed cap must be at most {MAX_KMH} km/h, not {kmh}")
     return int(units) // STEP_UNITS * STEP_UNITS
 
 
@@ -72,6 +86,11 @@ def check_hold(seconds: float) -> float:
 
 
 # --- frames ------------------------------------------------------------------
+
+
+def _reported_kmh(raw: int) -> float:
+    """A speed as the treadmill reports it, in 0.01 mph, in real km/h."""
+    return float(raw * KMH_PER_MPH / 100)
 
 
 @dataclass(frozen=True)
@@ -111,7 +130,7 @@ def read_treadmill_data(data: bytes) -> TreadmillData | None:
         return None
     speed = values.get("speed")
     return TreadmillData(
-        speed_kmh=None if speed is None else speed / 100,
+        speed_kmh=None if speed is None else _reported_kmh(speed),
         distance_m=values.get("distance"),
         elapsed_s=values.get("elapsed"),
     )
@@ -161,7 +180,7 @@ class Monitor:
             words = []
             if frame.speed_kmh is not None:
                 self.speed_kmh = frame.speed_kmh
-                words.append(f"set to {frame.speed_kmh:.2f} km/h")  # not what the belt does
+                words.append(f"set to {frame.speed_kmh:.1f} km/h")  # not what the belt does
             if frame.distance_m is not None:
                 self.distance_m = frame.distance_m
                 words.append(f"{frame.distance_m} m")
@@ -174,7 +193,7 @@ class Monitor:
             self.state = state
             return f"state: {state}"
         if channel == MACHINE_STATUS and len(data) == 3 and data[0] == 0x05:
-            return f"now set to {int.from_bytes(data[1:], 'little') / 100:g} km/h"
+            return f"now set to {_reported_kmh(int.from_bytes(data[1:], 'little')):.1f} km/h"
         return None
 
     def readings(self) -> dict[str, object]:
