@@ -20,7 +20,7 @@ risk: high
 
 ## Description
 
-Start, stop, pause and change speed from the terminal over FitShow, with the speed cap and emergency stop, proven on the real belt. No app has yet been seen changing this belt's speed, so the epic opens with a rehearsal on a simulated treadmill and then a test on the real belt. Everything after that waits for the result.
+Start, stop and change speed from the terminal over FitShow, with the speed cap and emergency stop, proven on the real belt. No app has yet been seen changing this belt's speed, so the epic opens with a rehearsal on a simulated treadmill and then a test on the real belt. Everything after that waits for the result.
 
 ## Outcome
 
@@ -28,12 +28,12 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 
 ## Requirements
 
-- R1 (parent R2; UJ-1): The owner starts, pauses, resumes, stops and sets a speed from 1.0 to 10.0 km/h in 0.1 steps over the treadmill's FitShow channel, and sees whether the treadmill obeyed each command.
+- R1 (parent R2; UJ-1): The owner starts, stops and sets a speed from 1.0 to 10.0 km/h in 0.1 steps over the treadmill's FitShow channel, and sees whether the treadmill obeyed each command.
 - R2 (parent R2; INV-1): No speed above the cap is ever written, whatever the caller asked for. The cap is 10.0 km/h or the owner's lower setting.
 - R3 (parent R2; INV-2, OKR-2): Stop works from any state while connected, goes ahead of the start-speed gate and anything queued, and is written within 500 ms.
 - R4 (parent R2; OQ-2): The owner sees live speed, distance and elapsed time, read over FTMS, and a named treadmill state.
 - R5 (parent R2; OQ-2, OQ-5, OQ-6): The hardware record says, with captured frames, whether the belt obeys start, target speed and stop, which signals mark each state, whether a countdown drops speed commands, and what the belt does when Bluetooth drops.
-- R6 (parent R2; docs/prd.md Story 2.4): A speed asked for before the belt is running is held and sent once it runs, and cancelled by a stop or pause. If the belt test shows this is not needed, it is left out.
+- R6 (parent R2; docs/prd.md Story 2.4): A speed asked for before the belt is running is held and sent once it runs, and cancelled by a stop.
 - R7 (parent R2; UJ-3): A dropped connection is detected and reported at once, and the owner reconnects without restarting the app.
 - R8 (parent R2; OKR-1, OKR-2, OKR-3): Commands, reported speeds, stop times and disconnects are recorded with timestamps, ready for Epic 3 to write to the session log.
 
@@ -56,7 +56,7 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 
 - Belongs to Epic 1: scan, connect, channel discovery and the reported limits.
 - Belongs to Epic 3: the desktop window and the CSV session log.
-- Out: incline, FTMS control (the treadmill refuses it), auto-reconnect (later).
+- Out: pause and resume (the treadmill ignores the pause command), incline, FTMS control (the treadmill refuses it), auto-reconnect (later).
 - If the belt ignores FitShow commands too, stop and bring the control path back to the owner. Do not try other command bytes unasked.
 
 ## References
@@ -82,6 +82,8 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 - Source conflict: the initiative PRD still says control goes over FTMS and FitShow is silent (Problem, Command, Seams, E02, Decisions). The decision above wins until the PRD is updated.
 - Open question: the original PRD says the FitShow app could start this belt, the owner says it cannot. Did it ever? If it never did, FitShow commands may be refused as well; 2.2 finds out.
 - Decision: 2026-12-30 — after the first real runs over FitShow, the Stop fix (2.7) comes before the rest of the belt test (2.2): repeated Stops were followed by a reported new start.
+- Decision: 2026-12-30 — pause and resume are left out (owner), because the treadmill ignores the pause command. To take a break, the owner stops and starts again.
+- Source conflict: the initiative PRD and docs/prd.md still list pause and resume. The decision above wins until they are updated.
 - Decision: 2026-12-27 — the physical stop is the power plug (OQ-6, first part).
 - Decision: 2026-12-27 — the FitShow app cannot start the belt (owner), so the plug cannot be tried before this app first moves it; C5 changed accordingly.
 - Decision: 2026-12-27 — no epic PRD; the parent PRD settles this epic at personal stakes.

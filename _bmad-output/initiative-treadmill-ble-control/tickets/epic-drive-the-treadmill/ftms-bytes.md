@@ -62,6 +62,6 @@ The field sizes add up to the 15 bytes the device sends. Frames have been captur
 | `2ada` | `05` + speed (uint16) | target speed changed | spec 1.0, p. 67 |
 | `2ada` | `ff` | control lost | spec 1.0, p. 68 |
 
-This unit has a 3 s start countdown. How it signals a pause is still for the belt test to find out (OQ-2).
+This unit has a 3 s start countdown. It ignores FitShow's pause command, so a pause was never seen.
 
 FTMS 1.0 (pp. 67-69) describes stopped, paused and started on `2ada` as actions by the user, and asks for a change made by one app to be sent to the *other* connected apps. This unit sends stopped and started after our own commands all the same (2026-12-30).

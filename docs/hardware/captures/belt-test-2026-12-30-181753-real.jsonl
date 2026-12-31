@@ -1,0 +1,36 @@
+{"kind": "run", "t": "2026-12-30T18:17:53.883-06:00", "simulated": false, "speed_kmh": 1.0, "hold_s": 120.0, "cap_kmh": 10.0}
+{"kind": "question", "t": "2026-12-30T18:17:54.821-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "question", "t": "2026-12-30T18:17:54.832-06:00", "channel": "fff2", "bytes": "02 50 02 52 03"}
+{"kind": "answer", "t": "2026-12-30T18:17:54.922-06:00", "channel": "fff1", "bytes": "02 51 00 51 03"}
+{"kind": "answer", "t": "2026-12-30T18:17:54.926-06:00", "channel": "fff1", "bytes": "02 50 02 64 0a 00 3c 03"}
+{"kind": "unit", "t": "2026-12-30T18:17:54.927-06:00", "channel": "fff1", "bytes": "02 50 02 64 0a 00 3c 03", "unit": "km/h", "highest": 100, "lowest": 10, "unit_byte": 0}
+{"kind": "notification", "t": "2026-12-30T18:17:54.961-06:00", "channel": "2acd", "bytes": "84 05 00 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "command", "t": "2026-12-30T18:17:54.984-06:00", "channel": "fff2", "bytes": "02 53 01 00 00 00 00 00 00 00 00 52 03"}
+{"kind": "answer", "t": "2026-12-30T18:17:55.075-06:00", "channel": "fff1", "bytes": "02 53 01 03 51 03"}
+{"kind": "question", "t": "2026-12-30T18:17:55.077-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T18:17:55.164-06:00", "channel": "fff1", "bytes": "02 51 02 03 50 03"}
+{"kind": "notification", "t": "2026-12-30T18:17:55.166-06:00", "channel": "2ad3", "bytes": "00 0e"}
+{"kind": "command", "t": "2026-12-30T18:17:55.168-06:00", "channel": "fff2", "bytes": "02 53 02 0a 00 5b 03"}
+{"kind": "answer", "t": "2026-12-30T18:17:55.253-06:00", "channel": "fff1", "bytes": "02 53 02 0a 00 5b 03"}
+{"kind": "question", "t": "2026-12-30T18:17:55.256-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T18:17:55.342-06:00", "channel": "fff1", "bytes": "02 51 02 03 50 03"}
+{"kind": "notification", "t": "2026-12-30T18:17:55.973-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T18:17:56.258-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T18:17:56.333-06:00", "channel": "fff1", "bytes": "02 51 02 02 51 03"}
+{"kind": "notification", "t": "2026-12-30T18:17:56.963-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T18:17:57.260-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T18:17:57.353-06:00", "channel": "fff1", "bytes": "02 51 02 01 52 03"}
+{"kind": "notification", "t": "2026-12-30T18:17:57.982-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 00 00"}
+{"kind": "question", "t": "2026-12-30T18:17:58.262-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T18:17:58.343-06:00", "channel": "fff1", "bytes": "02 51 03 0a 00 00 00 00 00 00 00 00 00 00 00 58 03"}
+{"kind": "notification", "t": "2026-12-30T18:17:58.462-06:00", "channel": "2ad3", "bytes": "00 0d"}
+{"kind": "notification", "t": "2026-12-30T18:17:58.464-06:00", "channel": "2ada", "bytes": "04"}
+{"kind": "notification", "t": "2026-12-30T18:17:58.973-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 01 00"}
+{"kind": "question", "t": "2026-12-30T18:17:59.264-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T18:17:59.333-06:00", "channel": "fff1", "bytes": "02 51 03 0a 00 01 00 00 00 00 00 00 00 00 00 59 03"}
+{"kind": "notification", "t": "2026-12-30T18:17:59.963-06:00", "channel": "2acd", "bytes": "84 05 64 00 00 00 00 00 00 00 00 00 00 02 00"}
+{"kind": "question", "t": "2026-12-30T18:18:00.266-06:00", "channel": "fff2", "bytes": "02 51 51 03"}
+{"kind": "answer", "t": "2026-12-30T18:18:00.353-06:00", "channel": "fff1", "bytes": "02 51 03 0a 00 02 00 00 00 00 00 00 00 00 00 5a 03"}
+{"kind": "command", "t": "2026-12-30T18:18:00.749-06:00", "channel": "fff2", "bytes": "02 53 03 50 03", "since_stop_ms": 2.8}
+{"kind": "write-failed", "t": "2026-12-30T18:18:00.749-06:00", "channel": "fff2", "bytes": "02 53 03 50 03", "error": "ConnectionError: not connected"}
+{"kind": "end", "t": "2026-12-30T18:18:00.750-06:00", "outcome": "the Bluetooth connection dropped", "stop": "The connection dropped before Stop was confirmed", "stop_confirmed": false, "exit": 1, "stop_trouble": null, "unit": "km/h", "fitshow_state": "running", "speed_kmh": 1.0, "distance_m": 0, "elapsed_s": 2, "state": "running"}

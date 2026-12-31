@@ -23,7 +23,7 @@ The owner runs a whole workout from a window and afterwards has a CSV that shows
 
 ## Done when
 
-- A full workout (connect, start, speed changes, pause, stop) runs from the window on the real treadmill.
+- A full workout (connect, start, speed changes, stop) runs from the window on the real treadmill.
 - Each session leaves a CSV in a configurable folder with timestamped telemetry, commands, stop timing and disconnect events, enough to read OKR-1..OKR-3.
 - Emergency stop is visually distinct and always enabled; a logging failure is shown but never blocks control.
 

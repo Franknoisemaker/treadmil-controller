@@ -26,10 +26,10 @@ The speed range shows the unit: tenths of a km/h give about 100 and 10 for this 
 | Command | Payload | Source |
 |---|---|---|
 | Start | `53 01` + sport id `00 00 00 00` + mode `00` + `00 00 00` | device: the belt starts; answered `53 01 03` (3 looks like the countdown in seconds) |
-| Target speed | `53 02` + speed + incline `00` | device: 1.0 km/h (`0a`) answered with the same bytes; whether a change is obeyed is not known yet |
+| Target speed | `53 02` + speed + incline `00` | device: obeyed while running: the belt visibly sped up at 2.0 and slowed at 1.5; answered with the same bytes. Dropped during the countdown |
 | Stop | `53 03` | device: the belt stops; answered with the same bytes. Repeated while stopping, it may start the belt again (docs/hardware/fs-9f1b07.md) |
-| Pause | `53 06`; `53 0a` on one other module variant | prd |
-| Resume | the same as start | unchecked |
+| Pause: **not used** | `53 06`; `53 0a` on one other module variant | device: `53 06` is ignored, answered with only `53`; `53 0a` was not tried |
+| Resume: **not used** | the same as start | device: a start sent to a running belt makes it report countdown 3 until Stop |
 
 The speed byte is taken as tenths of a km/h, because the range answer fits only that. The belt's real speed has **not been measured** yet; docs/prd.md says tenths of a mile per hour, which would make the belt about 60% faster than asked.
 
@@ -39,13 +39,13 @@ The treadmill answered each command in about 0.1 s.
 
 | Byte | State | Source |
 |---|---|---|
-| `00` | idle | device: seen with speed 0; the name is unchecked |
-| `01` | ended | device: about 1 s after Stop |
+| `00` | idle | device: at rest, and about 1 to 3 s after a single Stop |
+| `01` | ended | device: seen only after repeated Stops |
 | `02` | start countdown; the next byte is the seconds left | device: 3, 2, 1 |
 | `03` | running; then speed, incline and elapsed seconds (uint16) | device |
-| `04` | stopping; then the same fields as running | device: right after Stop, until `01` |
+| `04` | stopping; then the same fields as running | device: right after Stop, until `00` or `01` |
 | `05` | error | unchecked |
 | `06` | stopped by the safety key | unchecked |
 | `0a` | paused | prd |
 
-A speed sent during the start countdown is accepted but not applied (docs/prd.md). This treadmill has a 3 s countdown; whether it drops speeds is not known yet.
+A speed sent during the 3 s start countdown is answered but dropped: 2.0 showed as set for 1 s and then went back to 1.0 (device).

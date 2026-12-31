@@ -26,7 +26,7 @@ The treadmill's owner changes speed from their Mac and the changes stick (OKR-1)
 ## Requirements
 
 - R1 (E01): The owner finds, connects to and holds a connection to `FS-9f1b07` and sees its live raw frames; the real GATT layout, the reported speed limits and the lack of incline (OQ-1, OQ-3, OQ-4) are recorded in the project.
-- R2 (E02): The owner starts, stops, pauses and changes speed from the app over the FitShow channel; a speed set from the app visibly changes the running belt; emergency stop and manual reconnect work.
+- R2 (E02): The owner starts, stops and changes speed from the app over the FitShow channel; a speed set from the app visibly changes the running belt; emergency stop and manual reconnect work.
 - R3 (E03): The owner runs a full workout from a desktop window with live telemetry, and each session leaves a CSV log.
 
 ## Constraints

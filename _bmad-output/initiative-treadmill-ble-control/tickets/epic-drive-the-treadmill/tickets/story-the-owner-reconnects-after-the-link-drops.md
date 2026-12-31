@@ -38,7 +38,7 @@ Without a connection the app cannot stop the belt, so a dropped link must never 
    **Given** a dropped connection
    **When** the owner asks to reconnect and the treadmill is reachable
    **Then** the app connects to the same treadmill, can command it again, and shows live readings and the state the treadmill reports
-   **And** speed changes, pause and Stop work as before
+   **And** speed changes and Stop work as before
 
 5. **Nothing old is sent** (R7)
    **Given** speeds or commands that were waiting or unanswered when the connection dropped
@@ -72,5 +72,5 @@ Without a connection the app cannot stop the belt, so a dropped link must never 
 
 ## Notes
 
-- Open question: if the belt is still moving when the app reconnects, does the app stop it or hand control back to the owner? And if the owner's Stop was unconfirmed when the link dropped, is Stop sent again? It matters: on 2026-12-30 the belt ran on without a connection.
+- Open question: if the belt is still moving when the app reconnects, does the app stop it or hand control back to the owner? And if the owner's Stop was unconfirmed when the link dropped, is Stop sent again? It matters: on 2026-12-30 the belt still ran 60 seconds after Bluetooth went off, and the treadmill accepted a new connection.
 - Assumption: "at once" in R7 means within 1 second of macOS reporting the drop, and 5 seconds without data counts as silent.

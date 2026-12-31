@@ -64,14 +64,13 @@ refine = true
 id = 3
 type = "story"
 title = "The owner controls a whole run from the terminal"
-description = "The owner starts, changes speed, pauses, resumes and stops from the terminal while live speed, distance and time show, and speed changes wait until the belt is running if the belt test showed they must."
-verify = "pytest replays the belt-test recording through a full run: each state is named correctly, speed changes land within 0.1 km/h, and command and stop times are recorded."
+description = "The owner starts, changes speed and stops from the terminal with single keys while live readings show, and a speed asked for during the countdown waits until the belt is running."
+verify = "pytest replays the belt-test recordings and drives a full simulated run: each state is named correctly, each speed change is reported as set within 5 s, Stop goes out within 500 ms, and all times are recorded."
 covers = ["R1", "R3", "R4", "R6", "R8"]
 after = [2]
 hitl = false
 risk = "high"
 refine = true
-notes = ["From 2.1: answers carry only the command code, so a write that timed out can leave an entry in Controller._unanswered that takes the answer to a later command with the same code (set speed; Pause and Stop). 2.5 settles this; keep it settled when commands are retried.", "From 2.1: nothing keeps the Mac awake. If it goes to sleep during a run, no command, including Stop, is sent until it wakes. Check whether macOS sleeps while the treadmill is connected, and keep it awake during a run if so."]
 
 [[entry]]
 id = 4
