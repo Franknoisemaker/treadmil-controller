@@ -1,0 +1,61 @@
+# Stories of epic-control-panel-and-session-log, in build order.
+
+[[entry]]
+id = 1
+type = "story"
+title = "The owner does a whole run from a window"
+description = "A window has start, faster, slower and an always-available Stop, and shows live readings and messages. It drives the simulated treadmill, so nothing moves."
+verify = "With no treadmill and no screen, pytest drives whole simulated runs through the window's own buttons and keys; Stop goes out within 500 ms, also while the window is busy."
+covers = ["R1", "R2"]
+after = ["2.3"]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "The owner connects the window to the real treadmill"
+description = "The owner finds and picks the treadmill in the window and confirms the safety conditions before the app connects."
+verify = "With Bluetooth replaced by a stand-in, pytest shows the scan, the choice and the confirmation, and that nothing connects or is sent without them."
+covers = ["R3"]
+after = [1]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Each workout leaves a CSV with an estimated distance"
+description = "Every workout from the window leaves one CSV with its runs marked, from which the three goals can be read. Distance is estimated from set speed and time, and can be corrected in the config."
+verify = "pytest does a simulated workout of two runs and works out the three goals and the distance from the CSV alone; a full disk is shown and does not hold up Stop."
+covers = ["R5", "R6"]
+after = [2]
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "The owner sees a lost connection in the window and reconnects"
+description = "The window says at once when the connection is lost and what to do, marks old readings, and reconnects at the press of a button, using the reconnect logic of 2.4."
+verify = "pytest drops the simulated link mid-run: the window shows it, reconnects on request, sends nothing by itself, and the CSV holds the drop."
+covers = ["R4", "R5"]
+after = ["2.4", 3]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "The owner does a full workout from the window on the real treadmill"
+description = "The owner runs the window on the real treadmill, first beside the belt and then for a whole workout, and corrects the estimated distance."
+verify = "The hardware record holds the real runs, and the workout's CSV gives the three goals and a distance that agrees with the tape."
+covers = ["R7"]
+after = [4]
+hitl = true
+risk = "high"
+refine = true
