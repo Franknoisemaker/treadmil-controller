@@ -121,7 +121,7 @@ UNKNOWN = "unknown"
 IDLE = "idle"
 RUNNING = "running"
 PRE_WORKOUT = "pre-workout"
-STOPPED = "stopped"
+STOPPING = "stopping"  # Stop was accepted; the belt may still run down
 PAUSED = "paused"
 SAFETY_KEY = "stopped by the safety key"
 CONTROL_LOST = "control lost"
@@ -130,7 +130,8 @@ _STATES = {
     (TRAINING_STATUS, b"\x00\x01"): IDLE,
     (TRAINING_STATUS, b"\x00\x0d"): RUNNING,
     (TRAINING_STATUS, b"\x00\x0e"): PRE_WORKOUT,
-    (MACHINE_STATUS, b"\x02\x01"): STOPPED,
+    (TRAINING_STATUS, b"\x00\x0f"): STOPPING,
+    (MACHINE_STATUS, b"\x02\x01"): STOPPING,
     (MACHINE_STATUS, b"\x02\x02"): PAUSED,
     (MACHINE_STATUS, b"\x03"): SAFETY_KEY,
     (MACHINE_STATUS, b"\x04"): RUNNING,
@@ -139,7 +140,11 @@ _STATES = {
 
 
 class Monitor:
-    """The latest speed, distance, time and named state the treadmill reported."""
+    """The latest speed, distance, time and named state the treadmill reported.
+
+    The speed is only the one the treadmill is set to: it proves neither that the
+    belt moves nor that it stands still.
+    """
 
     def __init__(self) -> None:
         self.speed_kmh: float | None = None
@@ -156,7 +161,7 @@ class Monitor:
             words = []
             if frame.speed_kmh is not None:
                 self.speed_kmh = frame.speed_kmh
-                words.append(f"{frame.speed_kmh:.2f} km/h")
+                words.append(f"set to {frame.speed_kmh:.2f} km/h")  # not what the belt does
             if frame.distance_m is not None:
                 self.distance_m = frame.distance_m
                 words.append(f"{frame.distance_m} m")
@@ -169,7 +174,7 @@ class Monitor:
             self.state = state
             return f"state: {state}"
         if channel == MACHINE_STATUS and len(data) == 3 and data[0] == 0x05:
-            return f"target speed is now {int.from_bytes(data[1:], 'little') / 100:g} km/h"
+            return f"now set to {int.from_bytes(data[1:], 'little') / 100:g} km/h"
         return None
 
     def readings(self) -> dict[str, object]:

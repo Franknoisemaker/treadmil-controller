@@ -23,17 +23,25 @@ from treadmill.gatt import Service
 T = TypeVar("T")
 
 PULL_THE_PLUG = "PULL THE POWER PLUG NOW. The app cannot confirm that the belt has stopped."
-KEEPS_TRYING = "The app goes on sending Stop. Pulling the plug also ends the app, because the connection drops."
+ENDS_THE_APP = "Pulling the plug also ends the app, because the connection drops."
+KEEPS_TRYING = f"The app sends Stop again whenever the treadmill does not accept it. {ENDS_THE_APP}"
+MAY_RESTART = "Stop sent again now could start the belt again"
 LEARN_TRIES = 3
 TOO_FAST_UNITS = 30  # 0.01 km/h above the speed asked for
 FALLING_UNITS = 10  # 0.01 km/h; a belt that slows down by this much is not too fast yet
-MAY_START = {fitshow.IDLE, fitshow.ENDED, fitshow.STOPPED}
+AT_REST = {fitshow.IDLE, fitshow.ENDED}
+STOP_ACCEPTED = AT_REST | {fitshow.STOPPING}
 ACTIVE = {fitshow.COUNTDOWN, fitshow.RUNNING}
-AT_REST = MAY_START | {fitshow.ERROR, fitshow.SAFETY_KEY}
+# What announces a new start over FTMS, sometimes long before the FitShow state does.
+_NEW_START = {
+    (ftms.TRAINING_STATUS, b"\x00\x0e"): "a start countdown",
+    (ftms.TRAINING_STATUS, b"\x00\x0d"): "running",
+    (ftms.MACHINE_STATUS, b"\x04"): "started",
+}
 # What the treadmill says on 2ada without being asked, as FitShow states.
 _MACHINE_STATES = {
     b"\x03": fitshow.State(fitshow.SAFETY_KEY),
-    b"\x02\x01": fitshow.State(fitshow.STOPPED),
+    b"\x02\x01": fitshow.State(fitshow.STOPPING),
     b"\x02\x02": fitshow.State(fitshow.PAUSED),
 }
 
@@ -106,10 +114,11 @@ class Controller:
         poll_interval: float = 1.0,
         fresh_for: float = 3.0,  # how long a report counts as current
         too_fast_time: float = 3.0,
-        stop_try_timeout: float = 1.0,  # Stop's write, and then its confirmation
-        retry_delay: float = 0.1,  # after a Stop that could not be written
+        stop_try_timeout: float = 1.0,  # Stop's write, and then a state that shows it was accepted
+        stop_grace: float = 0.4,  # for that state, before Ctrl-C again sends Stop again
+        retry_delay: float = 0.4,  # after a Stop that could not be written; it may have arrived after all
         plug_interval: float = 5.0,  # from a Stop action to the advice to pull the plug, and between those
-        watch_time: float = 10.0,  # after Stop seemed confirmed
+        watch_time: float = 10.0,  # of a resting state without a break, after Stop
         unwind_timeout: float = 0.2,
     ) -> None:
         self._cap = ftms.cap_units(cap_kmh)
@@ -126,6 +135,7 @@ class Controller:
         self._fresh_for = fresh_for
         self._too_fast_time = too_fast_time
         self._stop_try_timeout = stop_try_timeout
+        self._stop_grace = stop_grace
         self._retry_delay = retry_delay
         self._plug_interval = plug_interval
         self._watch_time = watch_time
@@ -135,7 +145,7 @@ class Controller:
         self.state: fitshow.State | None = None  # the latest FitShow state
         self.unit: fitshow.SpeedUnit | None = None
         self.start_attempted = False
-        self.was_active = False  # a countdown, a running state or a speed above 0 since start
+        self.was_active = False  # a countdown, a running state or a set speed above 0 since start
         self.stopped_by_owner = False
         self.end_reason = ""
         self.stop_trouble = ""  # why the run failed although Stop may be confirmed in the end
@@ -156,7 +166,7 @@ class Controller:
 
         # What the treadmill reported, and when.
         self._range_raw: bytes | None = None
-        self._speed: int | None = None  # 0.01 km/h
+        self._speed: int | None = None  # 0.01 km/h; what the treadmill is set to, not what the belt does
         self._speed_at = 0.0
         self._state_at = 0.0
         self._question_ids = 0
@@ -172,15 +182,19 @@ class Controller:
         self._falling_from: int | None = None
         self._too_fast_timer: asyncio.TimerHandle | None = None
 
-        # Stop. An "action" is what asks for it: the owner, the test's end, a failure, a moving belt.
+        # Stop. An "action" is what asks for it: the owner, the test's end, a failure, a new start.
         self._stop_task: asyncio.Task[StopResult] | None = None
         self._stop_asked_at = 0.0
         self._stop_due = False  # an action whose Stop has not been written yet
         self._stop_writing = False
-        self._stop_written = False  # since the latest action, without an error
-        self._stop_began_at = 0.0
+        self._stop_began_at = 0.0  # the latest one, repeats included, as in the next two
         self._asked_before_stop = 0
-        self._watching = False
+        self._stale_answer_due = False  # a state question from before it is still unanswered
+        self._zero_since_accepted = False  # a set speed of 0 was reported
+        self._rest_since: float | None = None  # when the resting states began that go on until now
+        self._watching = False  # the owner was told that Stop seems to have worked
+        self._pressed_at: float | None = None  # Ctrl-C again, before Stop could be answered
+        self._press_timer: asyncio.TimerHandle | None = None
         self._plug_timer: asyncio.TimerHandle | None = None
 
     # --- output that can never get in the way of Stop ---
@@ -251,16 +265,16 @@ class Controller:
         problem = ""
         if self.state is None:
             problem = "the treadmill did not report its state"
-        elif self.state.code not in MAY_START:
+        elif self.state.code not in AT_REST:
             problem = f"the treadmill reports: {self.state}"
         elif now - self._state_at > self._fresh_for:
             problem = f"the treadmill no longer reports its state; the last one was: {self.state}"
         elif self._speed is None:
-            problem = "the treadmill does not report its speed"
+            problem = "the treadmill does not report the speed it is set to"
         elif self._speed:
-            problem = f"the belt is already moving, at {self._speed / 100:g} km/h"
+            problem = f"the belt may already be moving: the treadmill is set to {self._speed / 100:g} km/h"
         elif now - self._speed_at > self._fresh_for:
-            problem = "the treadmill no longer reports its speed"
+            problem = "the treadmill no longer reports the speed it is set to"
         elif self.unit is None:
             if self._range_raw is None:
                 problem = "the treadmill did not say its speed range"
@@ -292,7 +306,7 @@ class Controller:
         if self.start_attempted and not self._ended.is_set():
             if time.monotonic() - self._speed_at > self._fresh_for:
                 self._lost(
-                    "the treadmill no longer reports its speed, so a belt that is too fast would go unnoticed"
+                    "the treadmill no longer reports the speed it is set to, so a wrong one would go unnoticed"
                 )
 
     def _ask_now(self) -> None:
@@ -510,6 +524,7 @@ class Controller:
             self._on_fitshow(data)
         else:
             self._record("notification", channel, data)
+            new_start = _NEW_START.get((channel, data)) if self._accepted() else None
             words = self.monitor.feed(channel, data) or f"not understood: {_raw(data)}"
             if channel == ftms.DATA:
                 words += f"  [{self.named_state}]"
@@ -519,6 +534,8 @@ class Controller:
                 self._on_speed(data)
             elif channel == ftms.MACHINE_STATUS and data in _MACHINE_STATES:
                 self._on_state(_MACHINE_STATES[data])
+            if new_start:
+                self._starts_again(f"the treadmill reports: {new_start}")
         self._notify()
 
     @property
@@ -535,10 +552,19 @@ class Controller:
         if self._answers is not None and not polled:
             self._answers.append(data)
         if state:
+            accepted, before = self._accepted(), self._state_at
             self._asked_at = None
             self.state, self._state_at, self._answered = state, now, self._asked
-            if self._watching and state.code in ACTIVE:
-                self._moved_again(f"the treadmill reports: {state}")
+            if self._stale_answer_due:  # this is most likely that answer, so it says nothing about Stop
+                self._stale_answer_due = False
+                self._answered = self._asked_before_stop
+                self._ask_now()
+            if state.code not in AT_REST or not self._accepted():
+                self._rest_since = None
+            elif self._rest_since is None or now - before > self._fresh_for:
+                self._rest_since = now
+            if accepted and state.code in ACTIVE:
+                self._starts_again(f"the treadmill reports: {state}")
             self._on_state(state)
         elif fitshow.is_range(data) and not self.start_attempted:
             speeds = fitshow.read_range(data)
@@ -564,7 +590,7 @@ class Controller:
             return
         if state.code == fitshow.PAUSED:
             ended = not self._pause_expected
-        elif state.code in MAY_START:
+        elif state.code in STOP_ACCEPTED:
             ended = self.was_active  # before that, it is still about the time before start
         else:
             ended = state.code in (fitshow.ERROR, fitshow.SAFETY_KEY)
@@ -578,8 +604,11 @@ class Controller:
         self._speed, self._speed_at = round(frame.speed_kmh * 100), time.monotonic()
         if self._speed:
             self.was_active = self.was_active or self.start_attempted
-            if self._watching:
-                self._moved_again(f"the belt moves at {self._speed / 100:g} km/h")
+        if self._accepted():
+            # Only after a 0 since then: the reported speed can lag behind the state by a second.
+            if self._speed and self._zero_since_accepted:
+                self._starts_again(f"the treadmill is set to {self._speed / 100:g} km/h again")
+            self._zero_since_accepted = not self._speed
         self._check_too_fast()
 
     # --- too fast ---
@@ -615,7 +644,7 @@ class Controller:
         self._too_fast_timer = None
         if not self._ended.is_set():
             self._lost(
-                f"the belt is too fast: it reports {self._speed / 100:g} km/h, "
+                f"the speed is too high: the treadmill is set to {self._speed / 100:g} km/h, "
                 f"but {self._asked_speed / 100:g} km/h was asked for"
             )
 
@@ -665,7 +694,7 @@ class Controller:
         self._begin_stop(time.monotonic() if asked_at is None else asked_at)
 
     def owner_stop(self, asked_at: float) -> None:
-        """The owner's Ctrl-C (or a closing terminal). Again, it sends Stop again at once."""
+        """The owner's Ctrl-C (or a closing terminal). Again, it sends Stop again if that is safe."""
         if self._finished:
             return
         if not self._ended.is_set():
@@ -675,7 +704,36 @@ class Controller:
         elif self._stop_task is None:
             self.request_stop(asked_at, "you stopped it")
         else:
+            self._stop_again(asked_at)
+
+    def _stop_again(self, asked_at: float) -> None:
+        """The owner asks once more: at once, but not while Stop is accepted or could still be answered."""
+        if self._stop_due or self._stop_task.done():
+            return
+        if self._accepted():
+            self._say(
+                f"Stop is not sent again, because the treadmill reports: {self.state}. "
+                f"{MAY_RESTART}. If the belt moves, pull the power plug."
+            )
+            return
+        left = self._stop_began_at + self._stop_grace - time.monotonic()
+        if left <= 0:
             self._stop_action(asked_at)
+        elif self._press_timer is None:
+            self._pressed_at = asked_at
+            self._press_timer = asyncio.get_running_loop().call_later(left, self._grace_over)
+
+    def _grace_over(self) -> None:
+        asked_at = self._pressed_at
+        self._forget_press()
+        if not self._accepted():
+            self._stop_action(asked_at)
+
+    def _forget_press(self) -> None:
+        self._pressed_at = None
+        if self._press_timer:
+            self._press_timer.cancel()
+            self._press_timer = None
 
     def _begin_stop(self, asked_at: float) -> None:
         if self._stop_task is None:
@@ -683,12 +741,11 @@ class Controller:
             self._stop_task = asyncio.create_task(self._stop())
 
     def _stop_action(self, asked_at: float) -> None:
-        """Have Stop written at once; whatever was reported before does not confirm it."""
+        """Have Stop written at once; whatever was reported before does not show that it was accepted."""
         if self._stop_due or (self._stop_task and self._stop_task.done()):
             return
         self._stop_asked_at = asked_at
         self._stop_due = True
-        self._stop_written = False
         self._watching = False
         # A timer that already runs is left alone: Ctrl-C again must not put the advice off.
         if self._plug_timer is None:
@@ -706,37 +763,43 @@ class Controller:
     def _advise_the_plug(self) -> None:
         self._set_plug_timer(self._plug_interval)
         self._trouble(f"Stop was not confirmed within {self._plug_interval:g} s")
+        self._say_pull_the_plug()
+
+    def _say_pull_the_plug(self) -> None:
         self._say(PULL_THE_PLUG)
-        self._say(KEEPS_TRYING)
+        self._say(f"{MAY_RESTART}, so the app does not send it. {ENDS_THE_APP}" if self._accepted() else KEEPS_TRYING)
 
     def _trouble(self, what: str) -> None:
         self.stop_trouble = self.stop_trouble or what
 
-    def _moved_again(self, what: str) -> None:
-        self._trouble(f"after Stop seemed to have worked, {what}")
+    def _starts_again(self, what: str) -> None:
+        """A new start after Stop was accepted: a failure, whatever a further Stop brings."""
+        self._trouble(f"after Stop was accepted, {what}")
         self._stop_action(time.monotonic())
         self._say(f"Sending Stop again: {what}.")
-        self._say(PULL_THE_PLUG)
-        self._say(KEEPS_TRYING)
+        self._say_pull_the_plug()
 
     def _stop_begins(self) -> dict[str, object]:
         """Called as a Stop is written; returns what to record with it."""
+        now = self._stop_began_at = time.monotonic()
+        self._asked_before_stop = self._asked
+        self._stale_answer_due = self._asked_at is not None and now - self._asked_at <= self._poll_interval
+        self._zero_since_accepted, self._rest_since = False, None
+        if self._pressed_at is not None and not self._stop_due:  # a repeat that comes in time for Ctrl-C
+            self._stop_asked_at, self._stop_due = self._pressed_at, True
+        self._forget_press()
         if not self._stop_due:
             return {"repeat": True}
         self._stop_due = False
-        self._stop_began_at = time.monotonic()
-        self._asked_before_stop = self._asked
         return {"since_stop_ms": round((self._stop_began_at - self._stop_asked_at) * 1000, 1)}
 
     async def _stop(self) -> StopResult:
-        """Send Stop until it is confirmed or the connection is gone."""
+        """Send Stop until the belt is reported at rest for long enough, or the connection is gone."""
         try:
             while True:
                 try:
                     if await self._stop_once():
-                        return StopResult(
-                            True, f"the treadmill reports speed 0 and: {self.state}, for {self._watch_time:g} s"
-                        )
+                        return StopResult(True, f"the treadmill reports: {self.state}, for {self._watch_time:g} s")
                 except Exception as e:  # whatever it was, the belt may still be moving
                     self._say(f"Stop failed: {type(e).__name__}: {e}")
                     await asyncio.sleep(self._retry_delay)
@@ -744,24 +807,31 @@ class Controller:
                     return StopResult(False, "The connection dropped before Stop was confirmed")
         finally:
             self._watching = False
+            self._forget_press()
             self._clear_plug_timer()
 
     async def _stop_once(self) -> bool:
-        """Write Stop and wait for its confirmation; True when the belt then stayed still."""
+        """Write Stop and see what comes of it; True when it is confirmed.
+
+        Even a Stop whose write failed may have arrived, so the state decides.
+        """
         written = await self._write_stop()
         if self._dropped or self._stop_due:
             return False
         asked = self._asked
         self._ask_now()
-        await self._until(
-            lambda: self._confirmed() or self._stop_due or self._dropped,
-            self._stop_try_timeout if written else self._retry_delay,
-        )
+        answered = lambda: self._accepted() or self._stop_due or self._dropped
+        timeout = self._stop_try_timeout if written else self._retry_delay
+        early = min(timeout, self._stop_grace / 2)
+        if not await self._until(answered, early):
+            self._ask_now()  # the first answer may have come too early to show it
+            await self._until(answered, timeout - early)
         if self._dropped or self._stop_due:
             return False
-        if written:
+        accepted = self._accepted()
+        if written or accepted:
             self._say_state_after("stop", asked)
-        return self._confirmed() and await self._watch()
+        return accepted and await self._follow()
 
     async def _write_stop(self) -> bool:
         """Write Stop once, pushing any other write aside. False when that failed."""
@@ -781,49 +851,70 @@ class Controller:
             return False
         finally:
             self._stop_writing = False
-        if not self._stop_due:
-            self._stop_written = True
         return True
 
-    def _confirmed(self) -> bool:
-        """Whether reports from after the latest Stop action, still current, show a standstill."""
-        now = time.monotonic()
+    def _accepted(self) -> bool:
+        """Whether the state, asked for after the latest Stop and still current, shows that Stop arrived.
+
+        Meanwhile no Stop is written: this treadmill may take a repeated one for a start.
+        """
         return (
-            self._stop_written
+            self._stop_task is not None
+            and not self._finished
             and not self._stop_due
             and self.state is not None
-            and self.state.code in AT_REST
+            and self.state.code in STOP_ACCEPTED
             and self._answered > self._asked_before_stop
-            and now - self._state_at <= self._fresh_for
-            and self._speed == 0
-            and self._speed_at >= self._stop_began_at
-            and now - self._speed_at <= self._fresh_for
+            and time.monotonic() - self._state_at <= self._fresh_for
         )
 
-    async def _watch(self) -> bool:
-        """True when the belt stays still, and is reported to, for the whole watch."""
-        self._watching = True
-        self._clear_plug_timer()
+    async def _follow(self) -> bool:
+        """Wait while Stop is accepted; True once the treadmill was at rest for the whole watch."""
         self._say(
-            f"Stop seems to have worked. Watching the belt for {self._watch_time:g} s; "
-            "if it moves, pull the power plug."
+            f"Stop was accepted: the treadmill reports: {self.state}. "
+            "The app does not send it again meanwhile, because that could start the belt again."
         )
-        end = time.monotonic() + self._watch_time
-        while self._confirmed() and not self._dropped:
+        while self._accepted() and not self._dropped:
+            since = self._rest_since
+            if self._watching != (since is not None):
+                self._rest_changed(since is not None)
             now = time.monotonic()
-            if now >= end:
-                return True
-            stale = min(self._state_at, self._speed_at) + self._fresh_for
+            due = self._state_at + self._fresh_for + 0.001
+            over = None if since is None else since + self._watch_time
+            if over is not None:
+                if self._state_at >= over:
+                    return True
+                if now < over:
+                    due = min(due, over)
+                else:
+                    self._ask_now()  # only a report from after the watch shows that the rest lasted
             await self._until(
-                lambda: self._dropped or not self._confirmed(), min(end, stale + 0.001) - now
+                lambda: self._dropped or not self._accepted() or self._rest_since != since
+                or (over is not None and self._state_at >= over),
+                due - now,
             )
         self._watching = False
         if not self._stop_due and not self._dropped:
-            what = "stopped reporting" if self.state.code in AT_REST else f"reported: {self.state}"
-            self._trouble(f"after Stop seemed to have worked, the treadmill {what}")
-            self._say(f"Not confirmed after all: the treadmill {what}. Sending Stop again.")
-            self._set_plug_timer(self._plug_interval)
+            what = "stopped reporting its state" if self.state.code in STOP_ACCEPTED else f"reported: {self.state}"
+            self._trouble(f"after Stop was accepted, the treadmill {what}")
+            self._say(f"Not confirmed: the treadmill {what}. Sending Stop again.")
+            self._say_pull_the_plug()
+            if self._plug_timer is None:
+                self._set_plug_timer(self._plug_interval)
         return False
+
+    def _rest_changed(self, at_rest: bool) -> None:
+        self._watching = at_rest
+        if at_rest:
+            self._clear_plug_timer()
+            self._say(
+                f"Stop seems to have worked. Waiting {self._watch_time:g} s to be sure. "
+                "Watch the belt; if it moves, pull the power plug."
+            )
+        else:
+            self._say(f"Not confirmed yet: the treadmill reports: {self.state}.")
+            if self._plug_timer is None:
+                self._set_plug_timer(self._plug_interval)
 
     async def _wait_for_stop(self) -> None:
         """Wait out the Stop sequence; being cancelled does not cut it short."""

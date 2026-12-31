@@ -37,3 +37,27 @@ source_spec: `tickets/epic-drive-the-treadmill/tickets/story-the-owner-rehearses
 severity: medium
 reason: Reproduced on the simulator: the first start arrives but its write is never confirmed, the belt is paused by hand, and the second `07` starts it again; the test then ends as "completed", exit 0. It takes a lost write confirmation and a pause within about 3 s. The behaviour is from 2.1, whose test requires the short test to go on after a paused report, and this story must not change the short test. The longer test is protected.
 status: open
+
+### DW-6: If Stop is pressed just as the start countdown ends, a late report of the original start can look like a new start, and the app then sends a second Stop while the treadmill is stopping.
+origin: spec-deferred e50dd83d97c2
+location: src/treadmill/control.py, Controller.on_data and _starts_again
+source_spec: `tickets/epic-drive-the-treadmill/tickets/story-stop-cannot-start-the-belt-again-plan.md`
+severity: medium
+reason: In the capture of 17:12:22 the start notices (2ad3 00 0d, 2ada 04) came about 0.15 s after fff1 first said running, and Stop is answered in about 0.1 s, so the order is possible. Criterion 4 asks for Stop on any such report after acceptance. Settled by 2.2: press Stop as the countdown ends and read the recording. Noted on 2.2. (declared severity: medium (unverified))
+status: open
+
+### DW-7: The prompt of the short real belt test still says that the power plug has not been tried on a moving belt.
+origin: spec-deferred 218994a436d0
+location: src/treadmill/cli.py, SAFETY_CONDITIONS
+source_spec: `tickets/epic-drive-the-treadmill/tickets/story-stop-cannot-start-the-belt-again-plan.md`
+severity: low
+reason: docs/hardware/fs-9f1b07.md, Belt test over FitShow, records the plug run of 2026-12-30 17:08: the belt stopped after unplugging. The sentence is from before this change and errs on the careful side.
+status: open
+
+### DW-8: The prompt of the real status check still says that nobody has tried the speed range question on this treadmill.
+origin: spec-deferred 3525655c9586
+location: src/treadmill/cli.py, STATUS_CONDITIONS
+source_spec: `tickets/epic-drive-the-treadmill/tickets/story-stop-cannot-start-the-belt-again-plan.md`
+severity: low
+reason: The capture fitshow-status-2026-12-30-170753-real.jsonl shows the question asked and answered (02 50 02 64 0a 00 3c 03). The sentence is from before this change and errs on the careful side. The note "From 2.6" on 2.2 already names it.
+status: open

@@ -24,7 +24,7 @@ STATUS = 0x51
 RANGE = b"\x50\x02"
 SPEED = b"\x53\x02"  # followed by the speed and the incline, one byte each
 
-IDLE, ENDED, COUNTDOWN, RUNNING, STOPPED = 0x00, 0x01, 0x02, 0x03, 0x04
+IDLE, ENDED, COUNTDOWN, RUNNING, STOPPING = 0x00, 0x01, 0x02, 0x03, 0x04
 ERROR, SAFETY_KEY, PAUSED = 0x05, 0x06, 0x0A
 
 STATES = {
@@ -32,7 +32,7 @@ STATES = {
     ENDED: "ended",
     COUNTDOWN: "start countdown",  # prd
     RUNNING: "running",  # prd
-    STOPPED: "stopped",  # prd
+    STOPPING: "stopping",  # not at rest yet
     ERROR: "error",
     SAFETY_KEY: "stopped by the safety key",
     0x07: "study mode",

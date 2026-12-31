@@ -81,7 +81,8 @@ def test_short_long_or_unknown_flags(raw):
         ("2ad3", "00 01", "idle"),
         ("2ad3", "00 0d", "running"),
         ("2ad3", "00 0e", "pre-workout"),
-        ("2ada", "02 01", "stopped"),
+        ("2ad3", "00 0f", "stopping"),
+        ("2ada", "02 01", "stopping"),
         ("2ada", "02 02", "paused"),
         ("2ada", "03", "stopped by the safety key"),
         ("2ada", "04", "running"),
@@ -94,8 +95,12 @@ def test_states(channel, raw, state):
     assert monitor.state == state
 
 
+def test_the_speed_is_named_as_the_one_it_is_set_to():
+    assert ftms.Monitor().feed("2acd", h("00 00 64 00")) == "set to 1.00 km/h"
+
+
 def test_target_speed_changed():
-    assert "2.5 km/h" in ftms.Monitor().feed("2ada", h("05 fa 00"))
+    assert "set to 2.5 km/h" in ftms.Monitor().feed("2ada", h("05 fa 00"))
 
 
 @pytest.mark.parametrize("channel, raw", [("2ad3", "00"), ("2ad3", "00 63"), ("2ada", "05 01"), ("2ada", ""), ("fff1", "00 01")])

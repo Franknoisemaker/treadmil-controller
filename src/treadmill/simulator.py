@@ -1,9 +1,8 @@
 """A treadmill that exists only in memory: for rehearsals and tests.
 
 Commands and questions follow fitshow-bytes.md, readings ftms-bytes.md, and it can
-be told to misbehave. Its answers to commands are a guess, since nobody knows what
-the real one answers. Frames are named by their bytes; `SPEED` stands for any
-set-speed command.
+be told to misbehave. How it stops follows the recordings of 2026-12-30. Frames are
+named by their bytes; `SPEED` stands for any set-speed command.
 """
 
 from __future__ import annotations
@@ -54,6 +53,9 @@ class SimulatedTreadmill:
         quiet_on_stop: Collection[str] = (),  # "state", "speed": no longer reported after Stop
         countdown: int = 0,  # ticks from start or resume until the belt runs; drops speeds meanwhile
         countdown_ignores_stop: bool = False,  # answers Stop, but the countdown runs on
+        stopping: int = 1,  # ticks from an obeyed Stop until it reports "ended"
+        restarts_on_repeat: bool = False,  # a Stop repeated while stopping makes it start again
+        reports_set_speed: bool = False,  # reports the speed it is set to, not the belt's
         moves_after_stop: int = 0,  # ticks from the first Stop until the belt starts again by itself
         ignores_speed: bool = False,  # answers speeds, but never applies them
         speed_factor: float = 1.0,  # how much faster than asked the belt runs
@@ -67,6 +69,8 @@ class SimulatedTreadmill:
         self.drop_on = drop_on
         self.ignores_stop, self.quiet_on_stop = ignores_stop, set(quiet_on_stop)
         self.countdown, self.countdown_ignores_stop = countdown, countdown_ignores_stop
+        self.stopping, self.restarts_on_repeat = stopping, restarts_on_repeat
+        self.reports_set_speed = reports_set_speed
         self.moves_after_stop = moves_after_stop
         self.ignores_speed, self.speed_factor, self.slows_by = ignores_speed, speed_factor, slows_by
         self.services = [
@@ -84,6 +88,9 @@ class SimulatedTreadmill:
         self.target = speed
         self.elapsed = 0
         self.distance = 0.0
+        self._ends_in = 0  # ticks left of stopping
+        self._repeat_starts_in = 0  # ticks until the belt starts because Stop was repeated
+        self._hides_restart = False  # running, but still reported as stopping
         self._restart_in = 0
         self._subscribers: dict[str, Callable[[bytes], None]] = {}
         self._on_drop: Callable[[], None] = lambda: None
@@ -153,12 +160,15 @@ class SimulatedTreadmill:
         if self.counting:
             state = bytes([fitshow.COUNTDOWN, self.counting % 256])
         else:
-            state = bytes([fitshow.RUNNING if self.running else self.state])
+            running = self.running and not self._hides_restart
+            state = bytes([fitshow.RUNNING if running else self.state])
         return fitshow.encode_frame(bytes([fitshow.STATUS]) + state)
 
     def _obey(self, data: bytes) -> None:
         if data == fitshow.START:
             self.target = self.target or ftms.MIN_UNITS
+            self._ends_in = self._repeat_starts_in = 0
+            self._hides_restart = False
             if self.countdown and not self.running:
                 if not self.counting:
                     self.counting = self.countdown
@@ -170,10 +180,8 @@ class SimulatedTreadmill:
             if self.ignores_stop > 0:
                 self.ignores_stop -= 1
             elif not (self.counting and self.countdown_ignores_stop):
-                self.halt(fitshow.STOPPED)
-                self.target = 0
+                self._obey_stop()
                 self._restart_in, self.moves_after_stop = self.moves_after_stop, 0
-                self._announce(b"\x02\x01", b"\x00\x01")
         elif data == fitshow.PAUSE:
             self.halt(fitshow.PAUSED)
             self._announce(b"\x02\x02")
@@ -181,9 +189,32 @@ class SimulatedTreadmill:
             self.target = int(self.unit.kmh(steps) * 100)
             self._announce(b"\x05" + self.target.to_bytes(2, "little"))
 
+    def _obey_stop(self) -> None:
+        """As in the recording belt-test-2026-12-30-171222, where Stop was repeated too soon."""
+        if self._ends_in and self.restarts_on_repeat:
+            self._ends_in, self._repeat_starts_in = 0, max(1, self.countdown)
+            self._announce(None, b"\x00\x0e")
+            return
+        self._announce(b"\x02\x01", b"\x00\x0f")
+        if self._ends_in or self._repeat_starts_in:
+            return  # Stop changes nothing until it has ended, or has started again
+        if self.running or self.counting or self.state not in (fitshow.IDLE, fitshow.ENDED):
+            self.halt(fitshow.STOPPING)
+            self._ends_in = self.stopping
+            if not self.stopping:
+                self._end()
+
+    def _end(self) -> None:
+        if self.state == fitshow.STOPPING:
+            self.state = fitshow.ENDED
+        self.target = 0
+        self._announce(None, b"\x00\x01")
+
     def halt(self, state: int) -> None:
         """The belt runs down to a standstill, for whatever reason; `state` is what is reported."""
         self.running, self.counting, self.state = False, 0, state
+        self._ends_in = self._repeat_starts_in = 0
+        self._hides_restart = False
 
     def _run_belt(self) -> None:
         self.running = True
@@ -200,21 +231,35 @@ class SimulatedTreadmill:
         while True:
             await asyncio.sleep(self.tick)
             goal = round(self.target * self.speed_factor) if self.running else 0
-            # Speeds up by at most 1 km/h a second.
-            self.speed = max(self.speed - self.slows_by, min(self.speed + 100, goal))
-            if self.speed:
-                self.elapsed += 1
-                self.distance += self.speed / 360
+            if self.reports_set_speed:
+                self.speed = self.target
+                self.elapsed += self.running  # the distance stays 0, as on the real one
+            else:
+                # Speeds up by at most 1 km/h a second.
+                self.speed = max(self.speed - self.slows_by, min(self.speed + 100, goal))
+                if self.speed:
+                    self.elapsed += 1
+                    self.distance += self.speed / 360
             if "speed" not in self.quiet:
                 self.send(ftms.DATA, self.data_frame())
             if self.counting:
                 self.counting -= 1
                 if not self.counting:
                     self._run_belt()
+            if self._ends_in:
+                self._ends_in -= 1
+                if not self._ends_in:
+                    self._end()
+            if self._repeat_starts_in:
+                self._repeat_starts_in -= 1
+                if not self._repeat_starts_in:
+                    self._hides_restart = True
+                    self._run_belt()
             if self._restart_in:
                 self._restart_in -= 1
                 if not self._restart_in:
                     self.target = ftms.MIN_UNITS
+                    self._ends_in = 0
                     self._run_belt()
 
     def data_frame(self) -> bytes:

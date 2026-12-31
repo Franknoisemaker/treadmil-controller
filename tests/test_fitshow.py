@@ -36,7 +36,7 @@ def test_target_steps():
 @pytest.mark.parametrize(
     "payload, words",
     [("51 00", "idle"), ("51 01", "ended"), ("51 02 03", "start countdown, 3 s left"), ("51 02", "start countdown"),
-     ("51 03 0a 00", "running"), ("51 04", "stopped"), ("51 05", "error"), ("51 06", "stopped by the safety key"),
+     ("51 03 0a 00", "running"), ("51 04", "stopping"), ("51 05", "error"), ("51 06", "stopped by the safety key"),
      ("51 0a", "paused"), ("51 63", "unknown state 63")],
 )
 def test_states(payload, words):

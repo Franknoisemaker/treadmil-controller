@@ -41,9 +41,15 @@ THIS WILL MOVE THE REAL BELT. Go on only if all of this is true:
   - You are standing beside the belt, not on it, and nobody else is on it.
   - The power plug is within arm's reach. {plug}
   - {speed}
-These commands have never been tried on this treadmill, and Stop may not work: no
-official document says what they do. Ctrl-C sends Stop at any time. If the belt does
-not stop, or moves when it should not, pull the plug. That also ends the app."""
+Know this before you go on:
+  - The app cannot notice a belt that runs too fast. The speed it shows is only the
+    one the treadmill says it is set to.
+  - If Bluetooth drops, the belt runs on, and only the plug stops it.
+  - These have never been tried on this treadmill: a change of speed, pause, resume,
+    and Stop during the start countdown. No official document says what the commands
+    do, so Stop may not work.
+Ctrl-C asks for Stop at any time. If the belt does not stop, or moves when it should
+not, pull the plug. That also ends the app."""
 SAFETY_CONDITIONS = _CONDITIONS.format(
     plug="It is the only physical stop, and it\n    has not been tried on a moving belt yet.",
     speed=f"The speed is {ftms.MIN_KMH} km/h, unless Stop from this app has already worked once.",
@@ -73,6 +79,8 @@ SIMULATED = {
     "unclear-unit": {"range_answer": b"\x50\x02\x50\x05\x00"},
     "no-unit": {"range_answer": None},
     "too-fast": {"speed_factor": 1.6},
+    # As the real treadmill did on 2026-12-30.
+    "stop-restarts": {"countdown": 3, "reports_set_speed": True, "stopping": 2, "restarts_on_repeat": True},
 }
 
 
@@ -365,7 +373,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--simulate",
         choices=[name for name in SIMULATED if name],
         help="a simulated treadmill that drops speeds during a start countdown, ignores them, "
-        "counts them in mph, gives no clear speed unit, or runs too fast",
+        "counts them in mph, gives no clear speed unit, runs too fast, or starts again when Stop is repeated",
     )
     p_belt.add_argument("--recordings", type=Path, default=Path("recordings"), help="folder for the recording")
     p_belt.add_argument("--real", action="store_true", help="move the REAL belt, after a typed confirmation")

@@ -21,8 +21,11 @@ from treadmill.recording import BackgroundWriter, Recorder, RecordingError
 
 NEVER_STARTED = "This app never started the belt. If it is moving anyway, pull the power plug."
 NEVER_ACTIVE = (
-    "the treadmill never reported a countdown, a running state or a speed above 0 after start, "
+    "the treadmill never reported a countdown, a running state or a set speed above 0 after start, "
     "so this shows neither that start works nor that Stop does"
+)
+CHECK_THE_BELT = (
+    "Check that the belt really stands still: the app cannot see it. If it moves, pull the power plug."
 )
 CLOSE_TIMEOUT = 5.0
 LONG_SPEED, LONG_SLOWER_SPEED = 2.0, 1.5  # km/h
@@ -222,6 +225,7 @@ def _report(
         say(PULL_THE_PLUG)
         return 1
     say(f"Stopped: {stop.detail}.")
+    say(CHECK_THE_BELT)
     if controller.stop_trouble:
         say(f"But this counts as a failure: {controller.stop_trouble}.")
         return 1

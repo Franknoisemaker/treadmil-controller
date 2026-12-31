@@ -3,6 +3,7 @@
 import asyncio
 import time
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -16,9 +17,12 @@ from treadmill.simulator import SPEED, SimulatedTreadmill, key_of
 FAST = dict(
     write_timeout=0.1, question_timeout=0.1, answer_timeout=1, state_timeout=1, learn_interval=0.03,
     speed_timeout=0.3, poll_interval=0.02, fresh_for=1, stop_try_timeout=1, retry_delay=0.005,
-    plug_interval=5, watch_time=0.05, unwind_timeout=0.05,
+    plug_interval=5, watch_time=0.05, unwind_timeout=0.05, stop_grace=0.1,
 )
 SEEMS = "Stop seems to have worked"
+ACCEPTED = "Stop was accepted"
+NOT_AGAIN = "Stop is not sent again"
+CAPTURE = Path(__file__).parent.parent / "docs/hardware/captures/belt-test-2026-12-30-171222-real.jsonl"
 
 
 def frame(payload):
@@ -39,11 +43,11 @@ class Rig:
     With `unplug`, the owner follows the n-th advice to pull the plug.
     """
 
-    def __init__(self, cap=10.0, timeouts={}, learn=True, unplug=0, sim=None, **faults):
+    def __init__(self, cap=10.0, timeouts={}, learn=True, unplug=0, sim=None, base=FAST, **faults):
         self.sim = sim or SimulatedTreadmill(**{"tick": 0.01, "latency": 0.002, **faults})
         self.entries, self.said = [], []
         self.learn, self.unplug = learn, unplug
-        self.c = Controller(self.sim, cap, record=self._record, say=self._say, **{**FAST, **timeouts})
+        self.c = Controller(self.sim, cap, record=self._record, say=self._say, **{**base, **timeouts})
 
     def _record(self, kind, channel=None, data=None, **extra):
         self.entries.append({"kind": kind, "channel": channel, "data": data, **extra})
@@ -80,8 +84,8 @@ class Rig:
     async def cut_off(self):
         for _ in range(80):
             await asyncio.sleep(0.1)
-            if self.sim.tick == 60:  # reports no speed by itself
-                self.sim.send("2acd", data(0))
+            if self.sim.tick == 60:  # does not end by itself
+                self.sim._end()
         self.sim.drop()
 
     async def until(self, condition):
@@ -114,6 +118,17 @@ def scenario(**rig):
         return test
 
     return decorate
+
+
+QUIET = dict(tick=60, learn=False)  # the test sends the speeds itself
+
+
+async def started(r, ask):
+    r.sim.send("2acd", data(0))
+    await r.c.learn()
+    await r.c.start()
+    if ask:
+        await r.c.set_speed(ask)
 
 
 def test_every_frame_is_byte_exact_on_fff2_in_the_recording(tmp_path):
@@ -236,6 +251,7 @@ def test_the_approved_limits_are_the_defaults():
     c = Controller(SimulatedTreadmill())
     assert (c._plug_interval, c._watch_time, c._too_fast_time) == (5, 10, 3)
     assert (c._stop_try_timeout, c._poll_interval, c._fresh_for) == (1, 1, 3)
+    assert (c._stop_grace, c._retry_delay) == (0.4, 0.4)
 
 
 @scenario()
@@ -268,13 +284,14 @@ async def test_the_unit_does_not_change_after_start(r):
         ({"state": 0x05}, "reports: error"),
         ({"state": 0x06}, "reports: stopped by the safety key"),
         ({"state": 0x02}, "reports: start countdown"),
+        ({"state": 0x04}, "reports: stopping"),
         ({"state": 0x03}, "reports: running"),
         ({"state": 0x0A}, "reports: paused"),
         ({"state": 0x63}, "reports: unknown state 63"),
         ({"silent": {STATUS_QUESTION}}, "did not report its state"),
         ({"write_errors": {STATUS_QUESTION: 99}}, "did not report its state"),
-        ({"speed": 300, "slows_by": 0}, "already moving, at 3 km/h"),
-        ({"tick": 60}, "does not report its speed"),
+        ({"speed": 300, "slows_by": 0}, "may already be moving: the treadmill is set to 3 km/h"),
+        ({"tick": 60}, "does not report the speed it is set to"),
     ],
 )
 def test_no_start_without_a_unit_a_resting_state_and_speed_0(faults, says):
@@ -290,7 +307,7 @@ def test_no_start_without_a_unit_a_resting_state_and_speed_0(faults, says):
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("state", [0x00, 0x01, 0x04])
+@pytest.mark.parametrize("state", [0x00, 0x01])
 def test_resting_states_allow_a_start(state):
     async def main():
         async with Rig(state=state) as r:
@@ -313,7 +330,7 @@ def test_questions_before_start_are_asked_three_times(faults, asked):
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("what, says", [("_state_at", "no longer reports its state"), ("_speed_at", "no longer reports its speed")])
+@pytest.mark.parametrize("what, says", [("_state_at", "no longer reports its state"), ("_speed_at", "no longer reports the speed it is set to")])
 def test_an_old_report_does_not_allow_a_start(what, says):
     async def main():
         async with Rig(tick=60, learn=False, timeouts={"poll_interval": 60}) as r:
@@ -397,7 +414,7 @@ async def test_fitshow_states_win_in_the_named_state(r):
     r.c.on_data("2ad3", b"\x00\x0d")
     assert r.c.named_state == "idle"
     r.c.on_data("2acd", data(0))
-    assert r.said[-1] == "   2acd  0.00 km/h, 0 m, 0 s  [idle]"
+    assert r.said[-1] == "   2acd  set to 0.00 km/h, 0 m, 0 s  [idle]"
 
 
 @scenario()
@@ -634,7 +651,7 @@ async def test_recorded_delay_counts_from_the_owners_action(r):
     assert r.stops()[0]["since_stop_ms"] >= 200
 
 
-# --- Stop is repeated until it is confirmed ---
+# --- Stop is repeated until it is accepted ---
 
 
 @pytest.mark.parametrize("fault", ["write_errors", "hangs"])
@@ -662,11 +679,11 @@ async def test_an_ignored_stop_is_repeated_until_the_belt_stands_still(r):
 @pytest.mark.parametrize(
     "faults",
     [
-        {"ignores_stop": 999}, {"quiet_on_stop": {"state"}}, {"quiet_on_stop": {"speed"}},
+        {"ignores_stop": 999}, {"quiet_on_stop": {"state"}},
         {"write_errors": {STOP: 999}}, {"hangs": {STOP: 999}},
         {"countdown": 999, "countdown_ignores_stop": True},
     ],
-    ids=["runs on", "no state", "no speed", "write errors", "hangs", "countdown runs on"],
+    ids=["runs on", "no state", "write errors", "hangs", "countdown runs on"],
 )
 def test_unconfirmed_stop_advises_the_plug_again_and_again(faults):
     async def main():
@@ -693,7 +710,7 @@ async def test_confirmed_only_after_the_advice_is_still_trouble(r):
     assert r.c.stop_result.confirmed and "not confirmed within" in r.c.stop_trouble
 
 
-@scenario(ignores_stop=9999, unplug=1, timeouts={"plug_interval": 0.2})
+@scenario(ignores_stop=9999, unplug=1, timeouts={"plug_interval": 0.2, "stop_grace": 0})
 async def test_ctrl_c_again_while_stop_is_repeated(r):
     await r.moving()
     r.c.owner_stop(time.monotonic())
@@ -719,26 +736,31 @@ async def test_ctrl_c_again_during_the_watch(r):
     await r.moving()
     r.c.owner_stop(time.monotonic())
     await r.until(lambda: r.c._watching)
-    n = len(r.sim.writes)
+    assert not any(s.startswith(NOT_AGAIN) for s in r.said)
     r.c.owner_stop(time.monotonic())
-    await r.until(lambda: len(r.stops()) == 2)
-    assert r.sim.writes[n] == STOP and r.stops()[1]["since_stop_ms"] < 500
+    (told,) = [s for s in r.said if s.startswith(NOT_AGAIN)]
+    assert "reports: ended" in told and "If the belt moves, pull the power plug" in told
     await r.c.finish()
-    assert r.c.stop_result.confirmed and not r.c.stop_trouble  # nothing went wrong
-    assert sum(s.startswith(SEEMS) for s in r.said) == 2  # it needed a new confirmation
+    assert r.c.stop_result.confirmed and not r.c.stop_trouble and len(r.stops()) == 1
+    assert sum(s.startswith(SEEMS) for s in r.said) == 1
 
 
-@scenario(unplug=1, timeouts={"watch_time": 60, "poll_interval": 60})  # so no question is under way in the watch
+@scenario(unplug=2, timeouts={"watch_time": 60, "fresh_for": 0.2, "plug_interval": 0.4})
 async def test_ctrl_c_during_the_watch_of_a_treadmill_that_went_silent(r):
     await r.moving()
     r.c.owner_stop(time.monotonic())
     await r.until(lambda: r.c._watching)
     assert PULL_THE_PLUG not in r.said
     r.sim.quiet.add("state")
-    r.c._plug_interval = 0.1
     r.c.owner_stop(time.monotonic())
+    await asyncio.sleep(0.05)
+    assert len(r.stops()) == 1  # the last report still counts
+    await r.until(lambda: len(r.stops()) == 2)
+    r.c.owner_stop(time.monotonic())
+    await r.until(lambda: len(r.stops()) == 3)
+    assert "since_stop_ms" in r.stops()[2]
     await r.c.finish()
-    assert PULL_THE_PLUG in r.said and not r.c.stop_result.confirmed
+    assert r.said.count(PULL_THE_PLUG) == 2 and not r.c.stop_result.confirmed
 
 
 @scenario(timeouts={"stop_try_timeout": 60}, hangs={STOP: 1})
@@ -751,22 +773,183 @@ async def test_ctrl_c_again_pushes_a_hanging_stop_aside(r):
     assert len(r.stops()) == 2 and r.stops()[1]["since_stop_ms"] < 500 and r.c.stop_result.confirmed
 
 
+# --- not repeated while it is accepted ---
+
+
+@scenario(stopping=9999, unplug=3, timeouts={"plug_interval": 0.15, "stop_try_timeout": 0.02})
+async def test_stop_is_not_repeated_while_the_treadmill_is_stopping(r):
+    await r.moving()
+    r.c.owner_stop(time.monotonic())
+    await r.until(lambda: any(s.startswith(ACCEPTED) for s in r.said))
+    for _ in range(4):
+        r.c.owner_stop(time.monotonic())
+        await asyncio.sleep(0.02)
+    assert sum(s.startswith(f"{NOT_AGAIN}, because the treadmill reports: stopping.") for s in r.said) == 4
+    await r.c.finish()  # advised three times, then unplugged
+    assert len(r.stops()) == 1 and r.said.count(PULL_THE_PLUG) == 3
+    assert not any("sends Stop again" in s or s.startswith(SEEMS) for s in r.said)
+    assert not r.c.stop_result.confirmed and "not confirmed within" in r.c.stop_trouble
+
+
+@scenario(stopping=20, timeouts={"plug_interval": 0.05})
+async def test_ended_after_the_advice_is_confirmed_but_trouble(r):
+    await r.moving()
+    assert (await r.finish()).confirmed
+    assert PULL_THE_PLUG in r.said and "not confirmed within" in r.c.stop_trouble and len(r.stops()) == 1
+
+
+@scenario(latency=0.05, timeouts={"stop_grace": 0.3, "learn_interval": 1})
+async def test_quick_presses_wait_for_the_answer(r):
+    await r.moving()
+    r.c.owner_stop(time.monotonic())
+    await r.until(lambda: r.stops())
+    for _ in range(3):
+        r.c.owner_stop(time.monotonic())
+    await r.c.finish()
+    assert len(r.stops()) == 1 and r.c.stop_result.confirmed and not r.c.stop_trouble
+
+
+@pytest.mark.parametrize("fault", ["write_errors", "hangs", "ignores_stop"])
+def test_a_quick_press_is_remembered_when_stop_is_not_accepted(fault):
+    async def main():
+        times = {"stop_grace": 0.3, "stop_try_timeout": 5, "retry_delay": 5}
+        async with Rig(**{fault: 1 if fault == "ignores_stop" else {STOP: 1}}, timeouts=times) as r:
+            await r.moving()
+            r.c.owner_stop(time.monotonic())
+            await r.until(lambda: r.stops())
+            began = time.monotonic()
+            await asyncio.sleep(0.1)
+            pressed = time.monotonic()  # later than asked for when the computer is busy
+            assert pressed - began < 0.28
+            r.c.owner_stop(pressed)
+            await r.until(lambda: len(r.stops()) == 2)
+            assert 0.28 <= time.monotonic() - began < 2
+            assert r.stops()[1]["since_stop_ms"] >= (0.28 - (pressed - began)) * 1000
+            await r.c.finish()
+            assert len(r.stops()) == 2 and r.c.stop_result.confirmed
+
+    asyncio.run(main())
+
+
+@scenario(timeouts={"retry_delay": 0.3})
+async def test_a_failed_write_that_arrived_after_all_is_not_repeated(r):
+    real = r.sim.write
+
+    async def write(frame):
+        await real(frame)
+        if frame == STOP:
+            raise OSError("no confirmation")
+
+    await r.moving()
+    r.sim.write = write
+    assert (await r.finish()).confirmed and len(r.stops()) == 1
+
+
+@scenario(base={"watch_time": 0.3}, latency=0.2, tick=0.05)
+async def test_the_default_times_allow_for_an_answer_after_a_failed_write(r):
+    real = r.sim.write
+
+    async def write(frame):
+        await real(frame)
+        if frame == STOP:
+            raise OSError("no confirmation")
+
+    await r.moving()
+    r.sim.write = write
+    assert (await r.finish()).confirmed and len(r.stops()) == 1 and not r.c.stop_trouble
+
+
+@scenario(stopping=0, timeouts={"poll_interval": 60})
+async def test_a_state_that_lags_behind_stop_is_asked_for_again(r):
+    real, lagging = r.sim.status_frame, [status(0x03)]
+
+    def status_frame():
+        asked = r.sim.writes[-1] == STATUS_QUESTION and STOP in r.sim.writes
+        return lagging.pop() if asked and lagging else real()
+
+    await r.moving()
+    r.sim.status_frame = status_frame
+    assert (await r.finish()).confirmed
+    assert not lagging and len(r.stops()) == 1 and not r.c.stop_trouble
+
+
+@scenario(ignores_stop=1, timeouts={"poll_interval": 60, "stop_try_timeout": 0.2, "stop_grace": 0.05})
+async def test_an_echo_or_an_answer_to_an_older_question_is_no_acceptance(r):
+    await r.moving()
+    r.sim.quiet.add("state")
+    n = r.sim.writes.count(STATUS_QUESTION)
+    r.c._ask_now()
+    await r.until(lambda: r.sim.writes.count(STATUS_QUESTION) > n)
+    r.c.request_stop()
+    await r.until(lambda: r.stops() and r.sim.writes[-1] == STATUS_QUESTION)
+    r.sim.send("fff1", STOP)
+    r.sim.send("fff1", status(0x04))  # asked for before Stop
+    assert not r.c._accepted()
+    await r.until(lambda: len(r.stops()) == 2)
+    assert not any(s.startswith(ACCEPTED) for s in r.said)
+    r.sim.quiet.clear()
+
+
+@pytest.mark.parametrize("units", [None, 0, 100])
+def test_ended_confirms_whatever_the_speed_is(units):
+    async def main():
+        async with Rig(timeouts={"watch_time": 0.1}) as r:
+            await r.moving()
+            r.sim.quiet.add("speed")
+            r.c.request_stop()
+            await r.until(lambda: r.c._watching)
+            for _ in range(3):
+                if units is not None:
+                    r.sim.send("2acd", data(units))
+            await r.c.finish()
+            assert r.c.stop_result.confirmed and not r.c.stop_trouble and len(r.stops()) == 1
+            assert r.c.stop_result.detail == "the treadmill reports: ended, for 0.1 s"
+
+    asyncio.run(main())
+
+
+@scenario(timeouts={"watch_time": 0.3})
+async def test_a_break_in_the_resting_state_begins_the_watch_again(r):
+    await r.moving()
+    r.c.request_stop()
+    await r.until(lambda: r.c._watching)
+    await asyncio.sleep(0.15)
+    r.sim.send("fff1", status(0x04))
+    broken = time.monotonic()
+    await r.c.finish()
+    assert time.monotonic() - broken >= 0.3
+    assert r.c.stop_result.confirmed and len(r.stops()) == 1
+
+
+@scenario(timeouts={"watch_time": 0.3})
+async def test_silence_at_the_end_of_the_watch_does_not_confirm(r):
+    await r.moving()
+    r.c.request_stop()
+    await r.until(lambda: r.c._watching)
+    await asyncio.sleep(0.1)
+    r.sim.quiet.add("state")  # the last report still counts as current when the watch is over
+    await r.until(lambda: len(r.stops()) == 2)
+    r.sim.quiet.clear()
+    await r.c.finish()
+    assert r.c.stop_result.confirmed and "stopped reporting" in r.c.stop_trouble
+
+
 # --- what does not confirm Stop ---
 
 
-@pytest.mark.parametrize("reported", [0x02, 0x03, 0x07, 0x0A, 0x63])
+@pytest.mark.parametrize("reported", [0x02, 0x03, 0x05, 0x06, 0x07, 0x0A, 0x63])
 def test_states_that_do_not_confirm(reported):
     async def main():
         async with Rig(unplug=1, timeouts={"plug_interval": 0.1, "stop_try_timeout": 0.02}) as r:
             await r.moving()
             r.sim.status_frame = lambda: status(reported)
             assert not (await r.finish()).confirmed
-            assert not any(s.startswith(SEEMS) for s in r.said)
+            assert not any(s.startswith((SEEMS, ACCEPTED)) for s in r.said) and len(r.stops()) > 2
 
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("reported", [0x00, 0x01, 0x04, 0x05, 0x06])
+@pytest.mark.parametrize("reported", [0x00, 0x01])
 def test_states_that_confirm(reported):
     async def main():
         async with Rig() as r:
@@ -788,12 +971,11 @@ async def test_reports_from_before_stop_do_not_confirm_it(r):
     r.c.request_stop()
     await r.until(lambda: len(r.stops()) == 2)
     r.sim.quiet_on_stop, r.sim.quiet = set(), set()
-    await r.until(lambda: r.c.state.code == 0x04)  # the state now, but still no speed
-    n = len(r.stops())
-    await r.until(lambda: len(r.stops()) > n + 1)
-    assert not r.c._watching and not any(s.startswith(SEEMS) for s in r.said)
-    r.sim.send("2acd", data(0))
-    await r.c.finish()
+    assert not any(s.startswith((SEEMS, ACCEPTED)) for s in r.said)
+    await r.until(lambda: any(s.startswith(ACCEPTED) for s in r.said))
+    r.sim._end()
+    r.c._ask_now()
+    await r.c.finish()  # without any report of the speed
     assert r.c.stop_result.confirmed
 
 
@@ -860,47 +1042,166 @@ def test_no_question_starts_while_a_repeated_stop_waits_for_an_old_write():
 # --- the watch after Stop seemed to have worked ---
 
 
-@pytest.mark.parametrize("how", ["belt", "running", "countdown"])
-def test_movement_during_the_watch(how):
+NEW_STARTS = {
+    "running": ("fff1", status(0x03)), "countdown": ("fff1", status(0x02)), "training countdown": ("2ad3", b"\x00\x0e"),
+    "training running": ("2ad3", b"\x00\x0d"), "machine started": ("2ada", b"\x04"), "set speed": ("2acd", data(50)),
+}
+
+
+@pytest.mark.parametrize("while_stopping", [False, True])
+@pytest.mark.parametrize("how", NEW_STARTS)
+def test_a_new_start_after_stop_was_accepted(how, while_stopping):
     async def main():
-        async with Rig(timeouts={"watch_time": 0.3}) as r:
+        async with Rig(timeouts={"watch_time": 0.3}, stopping=30 if while_stopping else 1) as r:
             await r.moving()
             r.c.request_stop()
-            await r.until(lambda: r.c._watching)
+            await r.until(r.c._accepted if while_stopping else lambda: r.c._watching)
+            await r.until(lambda: r.c._zero_since_accepted)
+            assert PULL_THE_PLUG not in r.said and len(r.stops()) == 1
             n = len(r.sim.writes)
-            r.sim.send(*{"belt": ("2acd", data(50)), "running": ("fff1", status(0x03)),
-                         "countdown": ("fff1", status(0x02))}[how])
+            r.sim.send(*NEW_STARTS[how])
             assert PULL_THE_PLUG in r.said
             await r.until(lambda: len(r.stops()) == 2)
             assert r.sim.writes[n] == STOP and "since_stop_ms" in r.stops()[1]
             await r.c.finish()
-            assert r.c.stop_result.confirmed and "after Stop seemed" in r.c.stop_trouble
+            assert len(r.stops()) == 2
+            assert r.c.stop_result.confirmed and "after Stop was accepted" in r.c.stop_trouble
 
     asyncio.run(main())
+
+
+@scenario(stopping=9999, timeouts={"poll_interval": 5})
+async def test_each_further_new_start_is_stopped_again(r):
+    await r.moving()
+    r.c.request_stop()
+    for n in (1, 2, 3):
+        await r.until(r.c._accepted)
+        assert len(r.stops()) == n
+        r.sim.send("2ad3", b"\x00\x0d")
+        r.sim.send("2ada", b"\x04")  # the same start, so not another Stop
+        await r.until(lambda: len(r.stops()) == n + 1)
+    await r.until(r.c._accepted)
+    r.sim._end()
+    r.c._ask_now()
+
+
+@scenario(**QUIET, timeouts={"poll_interval": 0.02})
+async def test_a_set_speed_that_lags_behind_the_state_is_no_new_start(r):
+    await started(r, None)
+    r.c.request_stop()
+    await r.until(r.c._accepted)
+    for units in (100, 100, 50, 100):  # the last one before was 0, but from before Stop
+        r.sim.send("2acd", data(units))
+    r.sim._end()
+    await r.c.finish()
+    assert len(r.stops()) == 1 and r.c.stop_result.confirmed and not r.c.stop_trouble
+
+
+@scenario(**QUIET, timeouts={"poll_interval": 0.02})
+async def test_a_set_speed_that_lags_behind_a_second_stop_is_no_new_start(r):
+    await started(r, None)
+    r.c.request_stop()
+    await r.until(r.c._accepted)
+    r.sim.send("2acd", data(0))
+    r.sim.send("2ada", b"\x04")
+    await r.until(lambda: len(r.stops()) == 2)
+    await r.until(r.c._accepted)
+    for _ in range(3):  # the 0 was from before the second Stop
+        r.sim.send("2acd", data(100))
+    r.sim._end()
+    await r.c.finish()
+    assert len(r.stops()) == 2 and r.c.stop_result.confirmed
+
+
+@scenario(timeouts={"watch_time": 0.3})
+async def test_the_watch_begins_again_after_a_new_start_was_stopped(r):
+    await r.moving()
+    r.c.request_stop()
+    await r.until(lambda: r.c._watching)
+    await asyncio.sleep(0.2)
+    r.sim.send("2ada", b"\x04")  # the state goes on saying ended
+    await r.until(lambda: len(r.stops()) == 2)
+    stopped_again = time.monotonic()
+    await r.c.finish()
+    assert time.monotonic() - stopped_again >= 0.28
+    assert r.c.stop_result.confirmed and len(r.stops()) == 2
+
+
+@scenario(latency=0.05, timeouts={"stop_grace": 0.4, "learn_interval": 1, "poll_interval": 60})
+async def test_a_remembered_press_adds_no_stop_to_the_one_for_a_new_start(r):
+    await r.moving()
+    r.c.owner_stop(time.monotonic())
+    await r.until(lambda: r.stops())
+    r.c.owner_stop(time.monotonic())
+    assert r.c._press_timer
+    await r.until(r.c._accepted)
+    assert r.c._press_timer
+    r.sim.quiet.add("state")  # the second Stop is not answered before the press would be due
+    r.sim.send("2ada", b"\x04")
+    await r.until(lambda: len(r.stops()) == 2)
+    await asyncio.sleep(0.45)
+    assert len(r.stops()) == 2
+    r.sim.quiet.clear()
+    r.c._ask_now()
+    await r.c.finish()
+    assert len(r.stops()) == 2 and r.c.stop_result.confirmed
 
 
 @scenario(moves_after_stop=8, timeouts={"watch_time": 0.5})
 async def test_a_belt_that_starts_again_by_itself_is_stopped_again(r):
     await r.moving()
     assert (await r.finish()).confirmed and r.sim.commands.count(STOP) == 2
-    assert "after Stop seemed" in r.c.stop_trouble and PULL_THE_PLUG in r.said
+    assert "after Stop was accepted" in r.c.stop_trouble and PULL_THE_PLUG in r.said
 
 
-@pytest.mark.parametrize("quiet", ["state", "speed"])
-def test_reports_that_end_during_the_watch(quiet):
+@pytest.mark.parametrize("while_stopping", [False, True])
+def test_a_state_that_is_no_longer_reported_after_acceptance(while_stopping):
     async def main():
         times = {"watch_time": 0.6, "fresh_for": 0.15, "plug_interval": 0.3, "stop_try_timeout": 0.05}
-        async with Rig(unplug=1, timeouts=times) as r:
+        async with Rig(unplug=2, timeouts=times, stopping=9999 if while_stopping else 1) as r:
             await r.moving()
             r.c.request_stop()
-            await r.until(lambda: r.c._watching)
-            assert PULL_THE_PLUG not in r.said
-            r.sim.quiet.add(quiet)
+            await r.until(r.c._accepted if while_stopping else lambda: r.c._watching)
+            assert PULL_THE_PLUG not in r.said and len(r.stops()) == 1
+            r.sim.quiet.add("state")
             await r.c.finish()
             assert not r.c.stop_result.confirmed and "stopped reporting" in r.c.stop_trouble
             assert r.stops()[-1].get("repeat") is True and PULL_THE_PLUG in r.said
 
     asyncio.run(main())
+
+
+@pytest.mark.parametrize("how", ["paused", "silent"])
+def test_losing_the_accepted_state_advises_the_plug_at_once(how):
+    async def main():
+        async with Rig(timeouts={"watch_time": 0.5, "fresh_for": 0.2, "plug_interval": 60}) as r:
+            await r.moving()
+            r.c.request_stop()
+            await r.until(lambda: r.c._watching)
+            assert PULL_THE_PLUG not in r.said
+            if how == "paused":
+                r.sim.state = 0x0A
+            else:
+                r.sim.quiet.add("state")
+            await r.until(lambda: len(r.stops()) == 2)
+            assert r.said.count(PULL_THE_PLUG) == 1
+            r.sim.quiet.clear()
+            await r.c.finish()
+            assert r.c.stop_result.confirmed and r.c.stop_trouble
+
+    asyncio.run(main())
+
+
+@scenario(unplug=1, timeouts={"watch_time": 2, "plug_interval": 0.2})
+async def test_the_plug_advice_resumes_when_ended_goes_back_to_stopping(r):
+    await r.moving()
+    r.c.request_stop()
+    await r.until(lambda: r.c._watching)
+    assert PULL_THE_PLUG not in r.said
+    r.sim.state = 0x04  # for good
+    await r.c.finish()
+    assert PULL_THE_PLUG in r.said and len(r.stops()) == 1
+    assert not r.c.stop_result.confirmed and "not confirmed within" in r.c.stop_trouble
 
 
 @scenario(timeouts={"watch_time": 0.3})
@@ -941,23 +1242,12 @@ def test_a_drop_ends_the_run_and_attempts_stop(step):
 
 # --- too fast ---
 
-QUIET = dict(tick=60, learn=False)  # the test sends the speeds itself
-
-
-async def started(r, ask):
-    r.sim.send("2acd", data(0))
-    await r.c.learn()
-    await r.c.start()
-    if ask:
-        await r.c.set_speed(ask)
-
-
 @scenario(speed_factor=1.6, timeouts={"too_fast_time": 0.05})
 async def test_a_belt_that_is_too_fast_is_stopped(r):
     await r.c.start()
     await r.c.set_speed(2.0)
     await r.until(lambda: r.stops())
-    assert "it reports 3.2 km/h, but 2 km/h was asked for" in r.c.end_reason
+    assert "the treadmill is set to 3.2 km/h, but 2 km/h was asked for" in r.c.end_reason
     assert not r.c.stopped_by_owner
 
 
@@ -1043,7 +1333,7 @@ async def test_a_speed_that_is_no_longer_reported_ends_the_run(r):
     r.sim.quiet.add("speed")
     r.c._fresh_for = 0.1
     await r.until(lambda: r.c._ended.is_set())
-    assert "no longer reports its speed" in r.c.end_reason
+    assert "no longer reports the speed it is set to" in r.c.end_reason
     r.sim.quiet.clear()
     r.c._fresh_for = 1
     await r.c.finish()
@@ -1057,9 +1347,9 @@ async def test_a_speed_that_is_no_longer_reported_ends_the_run(r):
     "channel, raw, name",
     [
         ("fff1", status(0x05), "error"), ("fff1", status(0x06), "stopped by the safety key"),
-        ("fff1", status(0x00), "idle"), ("fff1", status(0x01), "ended"), ("fff1", status(0x04), "stopped"),
+        ("fff1", status(0x00), "idle"), ("fff1", status(0x01), "ended"), ("fff1", status(0x04), "stopping"),
         ("fff1", status(0x0A), "paused"), ("2ada", b"\x03", "stopped by the safety key"),
-        ("2ada", b"\x02\x01", "stopped"), ("2ada", b"\x02\x02", "paused"),
+        ("2ada", b"\x02\x01", "stopping"), ("2ada", b"\x02\x02", "paused"),
     ],
 )
 def test_the_treadmill_ending_by_itself_ends_the_run(channel, raw, name):
@@ -1096,7 +1386,7 @@ async def test_a_speed_alone_marks_the_belt_as_active(r):
     await r.moving()
     assert r.c.state.code == 0x00
     r.sim.send("2ada", b"\x02\x01")
-    with pytest.raises(RunEnded, match="stopped"):
+    with pytest.raises(RunEnded, match="stopping"):
         r.c.check_running()
     r.sim.quiet.clear()
 
@@ -1188,7 +1478,7 @@ def test_countdown():
     drive(body, countdown=5)
 
 
-@pytest.mark.parametrize("command, state", [(STOP, 0x04), (PAUSE, 0x0A)])
+@pytest.mark.parametrize("command, state", [(STOP, 0x01), (PAUSE, 0x0A)])
 def test_stop_and_pause_cancel_the_countdown(command, state):
     async def body(sim, sent):
         await sim.write(command)
@@ -1210,3 +1500,82 @@ def test_ignored_speed():
         assert not any(d[:1] == b"\x05" for ch, d in sent if ch == "2ada")
 
     drive(body, ignores_speed=True)
+
+
+def test_stop_repeated_while_stopping_restarts_it_as_in_the_capture():
+    async def body(sim, sent):
+        while ("2ada", b"\x04") not in sent:
+            await asyncio.sleep(0.001)
+        await asyncio.sleep(0.005)
+        del sent[:]
+        states = []
+        for _ in range(4):
+            await sim.write(STOP)
+            states.append(sim.status_frame())
+            await asyncio.sleep(0.02)
+        while ("2ada", b"\x04") not in sent:
+            await sim.write(STOP)
+            states.append(sim.status_frame())
+            await asyncio.sleep(0.01)
+        assert sim.running and set(states) == {status(0x04)} and set(speeds(sent)) == {100}
+        signals = [d for ch, d in sent if ch == "2ad3"]
+        assert signals.index(b"\x00\x0f") < signals.index(b"\x00\x0e") < signals.index(b"\x00\x0d")
+        assert ("2ad3", b"\x00\x01") not in sent
+        await sim.write(STOP)  # and this one ends it
+        await asyncio.sleep(0.15)
+        assert not sim.running and sim.status_frame() == status(0x01)
+        assert speeds(sent)[-1] == 0 and sent.count(("2ada", b"\x04")) == 1
+
+    drive(body, countdown=3, reports_set_speed=True, stopping=2, restarts_on_repeat=True)
+
+
+def test_one_stop_ends_without_a_restart():
+    async def body(sim, sent):
+        while ("2ada", b"\x04") not in sent:
+            await asyncio.sleep(0.001)
+        await asyncio.sleep(0.005)
+        del sent[:]
+        await sim.write(STOP)
+        assert sim.status_frame() == status(0x04)
+        await asyncio.sleep(0.2)
+        assert sim.status_frame() == status(0x01) and not sim.running
+        assert [d for ch, d in sent if ch == "2ad3"] == [b"\x00\x0f", b"\x00\x01"]
+        assert speeds(sent)[:2] == [100, 100] and speeds(sent)[-1] == 0
+
+    drive(body, countdown=3, reports_set_speed=True, stopping=2, restarts_on_repeat=True)
+
+
+class Replays(SimulatedTreadmill):
+    """After the first Stop, sends what the real treadmill sent then, up to its first sign of a new start."""
+
+    def _answer_to(self, frame):
+        first = frame == STOP and self.writes.count(STOP) == 1
+        if first:
+            self.quiet |= {"state", "speed"}
+            asyncio.get_running_loop().create_task(self.replay())
+            return None
+        return super()._answer_to(frame)
+
+    async def replay(self):
+        entries = load_recording(CAPTURE)
+        at = next(i for i, e in enumerate(entries) if e.get("bytes") == STOP.hex(" "))
+        for e in entries[at:]:
+            if e["kind"] in ("answer", "notification"):
+                await asyncio.sleep(0.01)
+                self.send(e["channel"], bytes.fromhex(e["bytes"]))
+                if e["bytes"] == "00 0e":
+                    self.stops_at_restart = self.writes.count(STOP)
+                    self.quiet.clear()
+                    return
+
+
+def test_the_restart_in_the_real_capture_is_caught():
+    async def main():
+        sim = Replays(tick=0.01, latency=0.002)
+        async with Rig(sim=sim) as r:
+            await r.moving()
+            assert (await r.finish()).confirmed
+            assert sim.stops_at_restart == 1 and len(r.stops()) == 2
+            assert PULL_THE_PLUG in r.said and "a start countdown" in r.c.stop_trouble
+
+    asyncio.run(main())
