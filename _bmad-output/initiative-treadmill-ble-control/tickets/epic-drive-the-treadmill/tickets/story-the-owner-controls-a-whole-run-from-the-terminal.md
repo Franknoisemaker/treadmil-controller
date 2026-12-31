@@ -5,7 +5,7 @@ title: "The owner controls a whole run from the terminal"
 parent: epic-drive-the-treadmill
 covers: [R1, R3, R4, R6, R8]
 after: [2]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---
@@ -109,13 +109,14 @@ The belt test follows a fixed script. Here the owner drives: start, change speed
 
 ## Notes
 
+- Decision: 2026-12-31 — the owner approved this ticket.
 - Decision: 2026-12-28 — the owner gives commands with single keys.
 - Decision: 2026-12-28 — a command that is refused or not answered during a run is retried.
 - Decision: 2026-12-30 — no pause and no resume (owner). The treadmill ignores the pause command.
 - Decision: 2026-12-30 — the start-speed gate stays: the treadmill drops a speed sent during its countdown (2.2).
 - Decision: 2026-12-30 — each key press changes the speed by 0.2 km/h (owner).
 - Decision: 2026-12-30 — at most 3 tries, then a warning while the run goes on (owner).
-- Assumption: Stop ends the run. To go again, the owner starts a new run.
-- Assumption: when the treadmill stays on "stopping", the owner confirms with a key that the belt is still; the app does not send Stop again, because that may start the belt (criterion 12).
+- Decision: 2026-12-31 — Stop ends the run. To go again, the owner starts a new run.
+- Decision: 2026-12-31 — when the treadmill stays on "stopping", the owner confirms with a key that the belt is still; the app does not send Stop again, because that may start the belt (criterion 12).
 - High risk: a late or lost Stop would happen with someone on the belt. Extra check: after the build, the owner makes one real run beside the belt, before anyone walks on it. It includes 10 tape passes at 3.2 km/h (28 to 30 s) and Stop during the countdown, both moved here from 2.2.
 - From 2.7: in a test, Ctrl-C was sometimes noticed only when something else woke the app (`test_ctrl_c_while_connecting_sends_nothing` fails now and then). Sent from outside, Stop went out within 50 ms in 32 of 32 rehearsals. Criterion 5 settles it.
