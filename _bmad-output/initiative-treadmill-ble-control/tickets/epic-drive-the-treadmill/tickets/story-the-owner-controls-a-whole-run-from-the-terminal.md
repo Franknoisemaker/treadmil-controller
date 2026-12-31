@@ -22,6 +22,7 @@ The belt test follows a fixed script. Here the owner drives: start, change speed
    **Given** a run on the simulated treadmill
    **When** the owner starts, raises the speed, lowers it and stops, each with a single key and no Enter
    **Then** each action reaches the treadmill in that order, and the app shows whether the treadmill took it over
+   **And** each press of a speed key changes the speed by 0.2 km/h, never above the cap or below 1.6 km/h
    **And** the keys are shown on screen, and any other key does nothing
 
 2. **Live readings show throughout** (R4)
@@ -85,7 +86,7 @@ The belt test follows a fixed script. Here the owner drives: start, change speed
 ## Boundaries
 
 - Must not connect to the real treadmill during the build or in any test (epic C4).
-- Must not change: the speed cap, the check of the speed unit before start, the refusal of bad speeds, how Stop is repeated and confirmed (2.7), the typed confirmation before the real treadmill, what `scan` and `listen` do, and the short belt test.
+- Must not change: the speed cap, the conversion to miles per hour and the check of the range answer before start (2.8), the refusal of bad speeds, how Stop is repeated and confirmed (2.7), the typed confirmation before the real treadmill, what `scan` and `listen` do, and the short belt test.
 - Out: pause and resume, reconnecting (2.4), the window and the CSV log (Epic 3).
 
 ## References
@@ -103,8 +104,8 @@ The belt test follows a fixed script. Here the owner drives: start, change speed
 - Decision: 2026-12-28 — a command that is refused or not answered during a run is retried.
 - Decision: 2026-12-30 — no pause and no resume (owner). The treadmill ignores the pause command.
 - Decision: 2026-12-30 — the start-speed gate stays: the treadmill drops a speed sent during its countdown (2.2).
-- Open question: how much does one key press change the speed: 0.1 km/h only, or also a larger step on another key?
-- Assumption: at most 3 tries, then a warning while the run goes on (docs/prd.md NFR2).
+- Decision: 2026-12-30 — each key press changes the speed by 0.2 km/h (owner).
+- Decision: 2026-12-30 — at most 3 tries, then a warning while the run goes on (owner).
 - Assumption: Stop ends the run. To go again, the owner starts a new run.
 - High risk: a late or lost Stop would happen with someone on the belt. Extra check: after the build, the owner makes one real run, beside the belt, before anyone walks on it.
 - From 2.7: in a test, Ctrl-C was sometimes noticed only when something else woke the app (`test_ctrl_c_while_connecting_sends_nothing` fails now and then). Sent from outside, Stop went out within 50 ms in 32 of 32 rehearsals. Criterion 5 settles it.

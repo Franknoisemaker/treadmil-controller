@@ -28,7 +28,7 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 
 ## Requirements
 
-- R1 (parent R2; UJ-1): The owner starts, stops and sets a speed from 1.0 to 10.0 km/h in 0.1 steps over the treadmill's FitShow channel, and sees whether the treadmill obeyed each command.
+- R1 (parent R2; UJ-1): The owner starts, stops and sets a speed from 1.6 to 10.0 km/h, to within 0.1 km/h, over the treadmill's FitShow channel, and sees whether the treadmill obeyed each command.
 - R2 (parent R2; INV-1): No speed above the cap is ever written, whatever the caller asked for. The cap is 10.0 km/h or the owner's lower setting.
 - R3 (parent R2; INV-2, OKR-2): Stop works from any state while connected, goes ahead of the start-speed gate and anything queued, and is written within 500 ms.
 - R4 (parent R2; OQ-2): The owner sees live speed, distance and elapsed time, read over FTMS, and a named treadmill state.
@@ -82,6 +82,7 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 - Source conflict: the initiative PRD still says control goes over FTMS and FitShow is silent (Problem, Command, Seams, E02, Decisions). The decision above wins until the PRD is updated.
 - Open question: the original PRD says the FitShow app could start this belt, the owner says it cannot. Did it ever? If it never did, FitShow commands may be refused as well; 2.2 finds out.
 - Decision: 2026-12-30 — after the first real runs over FitShow, the Stop fix (2.7) comes before the rest of the belt test (2.2): repeated Stops were followed by a reported new start.
+- Decision: 2026-12-30 — the treadmill counts in miles per hour (tape measurement by the owner), so the slowest speed is 1.6 km/h. The cap stays a real 10.0 km/h. The fix (2.8) comes before the rest of the belt test (2.2) and 2.3.
 - Decision: 2026-12-30 — pause and resume are left out (owner), because the treadmill ignores the pause command. To take a break, the owner stops and starts again.
 - Source conflict: the initiative PRD and docs/prd.md still list pause and resume. The decision above wins until they are updated.
 - Decision: 2026-12-27 — the physical stop is the power plug (OQ-6, first part).

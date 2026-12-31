@@ -49,13 +49,25 @@ risk = "high"
 refine = true
 
 [[entry]]
+id = 8
+type = "story"
+title = "The belt runs at the speed the app says"
+description = "The tape measurement showed that this treadmill counts in miles per hour although its range answer looks like km/h, so the belt runs 60% faster than asked. The app now converts, and its 10 km/h limit is a real 10 km/h."
+verify = "With no treadmill present, pytest and a rehearsal show 1.6 km/h sent as 1.0 mile per hour, no speed that is really above the cap, and speeds the belt cannot do refused."
+covers = ["R1", "R2", "R4"]
+after = [7]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
 id = 2
 type = "spike"
 title = "Does the belt obey FitShow commands, and do its signals match?"
 description = "The owner stands beside the belt and runs the rehearsed test on the real treadmill, with the power plug within reach. The recording shows whether control works, how each state is signalled and what a dropped link does, and 2.3 and 2.4 are built from it."
 verify = "The hardware record states, with captured frames, whether start, target speed and stop were obeyed, whether a countdown drops speed commands, and what the belt does when Bluetooth drops."
 covers = ["R5"]
-after = [6, 7]
+after = [6, 7, 8]
 hitl = true
 risk = "high"
 refine = true

@@ -17,21 +17,21 @@ There is no official specification to compare with. The **Source** column says h
 | Question | Frame | Answer's payload | Source |
 |---|---|---|---|
 | Status | `02 51 51 03` | `51` + state | device: answered `02 51 00 51 03` in 0.12 s |
-| Speed range | `02 50 02 52 03` | `50 02` + highest speed + lowest speed + unit | device: answered `02 50 02 64 0a 00 3c 03`, so 10.0 and 1.0 in tenths of a km/h |
+| Speed range | `02 50 02 52 03` | `50 02` + highest speed + lowest speed + unit | device: answered `02 50 02 64 0a 00 3c 03`, so 100 and 10. They look like km/h but are tenths of a mile per hour, see below |
 
-The speed range shows the unit: tenths of a km/h give about 100 and 10 for this treadmill's 1.0 to 10.0 km/h, tenths of a mile per hour about 62 and 6.
+The range does not show the unit, as was first assumed.
 
 ## Commands
 
 | Command | Payload | Source |
 |---|---|---|
 | Start | `53 01` + sport id `00 00 00 00` + mode `00` + `00 00 00` | device: the belt starts; answered `53 01 03` (3 looks like the countdown in seconds) |
-| Target speed | `53 02` + speed + incline `00` | device: obeyed while running: the belt visibly sped up at 2.0 and slowed at 1.5; answered with the same bytes. Dropped during the countdown |
+| Target speed | `53 02` + speed + incline `00` | device: obeyed while running: the belt visibly sped up at `14` and slowed at `0f`; answered with the same bytes. Dropped during the countdown |
 | Stop | `53 03` | device: the belt stops; answered with the same bytes. Repeated while stopping, it may start the belt again (docs/hardware/fs-9f1b07.md) |
 | Pause: **not used** | `53 06`; `53 0a` on one other module variant | device: `53 06` is ignored, answered with only `53`; `53 0a` was not tried |
 | Resume: **not used** | the same as start | device: a start sent to a running belt makes it report countdown 3 until Stop |
 
-The speed byte is taken as tenths of a km/h, because the range answer fits only that. The belt's real speed has **not been measured** yet; docs/prd.md says tenths of a mile per hour, which would make the belt about 60% faster than asked.
+The speed byte is in **tenths of a mile per hour** (docs/prd.md, and the owner's tape measurement of 2026-12-30): `0a` moves the belt at about 1.6 km/h. The factor was measured only at that speed. 10.0 km/h is `3e` (62).
 
 The treadmill answered each command in about 0.1 s.
 

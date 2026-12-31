@@ -40,18 +40,25 @@ Without a connection the app cannot stop the belt, so a dropped link must never 
    **Then** the app connects to the same treadmill, can command it again, and shows live readings and the state the treadmill reports
    **And** speed changes and Stop work as before
 
-5. **Nothing old is sent** (R7)
+5. **A belt that is still moving is handed back to the owner** (R7)
+   **Given** a belt that ran on while the connection was lost
+   **When** the app has reconnected
+   **Then** it says that the belt is moving and at which set speed, and the owner can change the speed or stop it at once
+   **And** the app itself sends neither start, nor a speed, nor Stop
+   **And** if a Stop was not confirmed before the drop, the app says so and shows the Stop key
+
+6. **Nothing old is sent** (R7)
    **Given** speeds or commands that were waiting or unanswered when the connection dropped
    **When** the app reconnects
    **Then** none of them is sent, and the app never starts the belt by itself
 
-6. **A failed reconnect leaves the owner in charge** (R7)
+7. **A failed reconnect leaves the owner in charge** (R7)
    **Given** a treadmill that is off, out of range or held by another app
    **When** the owner asks to reconnect
    **Then** the app explains that it could not connect, and the owner can try again or leave
    **And** it does not retry by itself
 
-7. **Drops are recorded** (R8)
+8. **Drops are recorded** (R8)
    **Given** a run with a drop and a reconnect
    **When** the run ends
    **Then** its recording holds the time of the drop, of each attempt to reconnect and of its result
@@ -72,5 +79,7 @@ Without a connection the app cannot stop the belt, so a dropped link must never 
 
 ## Notes
 
-- Open question: if the belt is still moving when the app reconnects, does the app stop it or hand control back to the owner? And if the owner's Stop was unconfirmed when the link dropped, is Stop sent again? It matters: on 2026-12-30 the belt still ran 60 seconds after Bluetooth went off, and the treadmill accepted a new connection.
+- Decision: 2026-12-30 — if the belt is still moving after a reconnect, the app gives control back to the owner and does not stop it (owner).
+- Assumption: this also holds when the owner's Stop was not confirmed before the drop: the app says so, and the owner presses Stop again.
+- From 2.2: on 2026-12-30 the belt still ran 60 seconds after Bluetooth went off, and the treadmill accepted a new connection.
 - Assumption: "at once" in R7 means within 1 second of macOS reporting the drop, and 5 seconds without data counts as silent.

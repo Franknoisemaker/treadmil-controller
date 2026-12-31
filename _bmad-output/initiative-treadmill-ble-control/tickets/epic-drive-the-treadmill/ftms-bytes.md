@@ -39,7 +39,7 @@ This unit sends 15 bytes about once a second. Example, belt idle: `84 05` follow
 | Offset | Field | Size | Source |
 |---|---|---|---|
 | 0 | flags, `0x0584` | uint16 | device |
-| 2 | speed, 0.01 km/h (present when flag bit 0 is 0). **On this unit the requested speed, not the belt's**: it shows during the countdown and until the state is ended | uint16 | device |
+| 2 | speed, 0.01 km/h (present when flag bit 0 is 0). **On this unit the requested speed, not the belt's, and in 0.01 miles per hour**: it shows during the countdown and until the state is ended | uint16 | device |
 | 4 | total distance, m (flag bit 2); stayed 0 for 58 s at 1.0 km/h | uint24 | partly checked |
 | 7 | energy: total, per hour, per minute (flag bit 7) | uint16, uint16, uint8 | partly checked |
 | 12 | heart rate (flag bit 8) | uint8 | partly checked |
