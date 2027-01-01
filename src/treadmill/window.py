@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from treadmill.config import ESTIMATE, TREADMILL, WorkoutSettings
 from treadmill.control import STANDSTILL_KEY, Link
 from treadmill.devices import Device
 from treadmill.panel import Panel, RealTreadmill, ScanView, View
@@ -35,6 +36,7 @@ from treadmill.recording import BackgroundWriter
 from treadmill.run import CHECK_BEFORE_RECONNECT
 from treadmill.session import STOP_KEY, STOP_SIGNALS
 from treadmill.terminal import FASTER_KEY, RECONNECT_KEY, SLOWER_KEY, START_KEY, KeyParser
+from treadmill.workout import metres, minutes
 
 POLL_MS = 50
 MESSAGES_AT_ONCE = 200  # so that a flood of them leaves room for the owner's clicks
@@ -99,6 +101,16 @@ def reading_texts(v: View) -> tuple[str, str, str, str]:
         "unknown" if r.elapsed_s is None else f"{r.elapsed_s // 60}:{r.elapsed_s % 60:02}",
         "none" if r.waiting_kmh is None else f"{r.waiting_kmh:.1f} km/h",
     )
+
+
+def workout_texts(v: View) -> tuple[str, str]:
+    """Running time and distance of the workout so far."""
+    return minutes(v.running_s), metres(v.distance_m)
+
+
+def log_text(v: View) -> str:
+    """Where the workout's CSV is, or what is wrong with the CSV or a recording."""
+    return v.log_problem or (f"Workout CSV: {v.csv}" if v.csv else "")
 
 
 def shown_name(device: Device) -> str:
@@ -362,7 +374,8 @@ class Window(QWidget):
         )
         self.heading = Fitted(60 if panel.real else 44, 19, bold=True)
         self.warning = Fitted(226 if panel.real else 130, 20, bold=True)
-        self.values = [Fitted(46, 36, bold=True) for _ in range(4)]
+        self.log = Fitted(34, 12)
+        self.values = [Fitted(46, 36, bold=True) for _ in range(6)]
 
         def key(key: str) -> Callable[[float], None]:
             return lambda at: panel.press(key, at)
@@ -379,7 +392,7 @@ class Window(QWidget):
         self.new_run = Button("New run", lambda _at: panel.new_run(), height=40)
         self.another = Button("Another treadmill", lambda _at: panel.another_treadmill(), height=40) if panel.real else None
         self.messages = QPlainTextEdit(readOnly=True)
-        self.messages.setMinimumHeight(90)
+        self.messages.setMinimumHeight(48)
         # An open menu would swallow the first press on Stop.
         self.messages.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
 
@@ -388,10 +401,13 @@ class Window(QWidget):
         layout.setSpacing(8)
         layout.addWidget(self.notice)
         layout.addWidget(self.heading)
+        layout.addWidget(self.log)  # outside the stage, so that a problem shows at every one
         readings = QGridLayout()
         readings.setVerticalSpacing(0)
-        for n, caption in enumerate(("State", "Set to", "Elapsed time", "Waiting to be sent")):
-            row, column = n // 2 * 2, n % 2
+        distance = {ESTIMATE: "Distance (estimate)", TREADMILL: "Distance (treadmill)"}.get(panel.distance_kind, "Distance")
+        captions = ("State", "Set to", "Elapsed time", "Waiting to be sent", "Total running time", distance)
+        for n, caption in enumerate(captions):
+            row, column = n // 3 * 2, n % 3
             readings.addWidget(QLabel(caption), row, column)
             readings.addWidget(self.values[n], row + 1, column)
             readings.setColumnStretch(column, 1)
@@ -440,12 +456,15 @@ class Window(QWidget):
                 "background: #ffd800; color: black; border: 2px solid black; padding: 3px;" if v.alert else ""
             )
             self.warning.show_text(v.alert)
+        if log_text(v) != self.log.full_text:  # not the yellow of the plug warning
+            self.log.setStyleSheet("background: #5b2c83; color: white;" if v.log_problem else "")
+            self.log.show_text(log_text(v))
         self.new_run.setEnabled(v.can_go_again)
         if self.stage:
             self.another.setEnabled(v.can_go_again)
             self.stage.show_view(v)
         self.heading.show_text(heading(v))
-        for label, text in zip(self.values, reading_texts(v)):
+        for label, text in zip(self.values, (*reading_texts(v), *workout_texts(v))):
             label.show_text(text)
 
     # --- keys, closing ---
@@ -585,12 +604,15 @@ def _give_up_a_frozen_window(panel: Panel, gone: threading.Event, printer: Backg
 # --- the command -------------------------------------------------------------
 
 
-def run(treadmill: Link | RealTreadmill, *, cap: float, recordings: Path, simulate: str | None = None, **timeouts: float) -> int:
+def run(
+    treadmill: Link | RealTreadmill, *, cap: float, recordings: Path, workouts: WorkoutSettings,
+    simulate: str | None = None, **timeouts: float,
+) -> int:
     """Open the window, until the owner leaves; returns the exit code."""
     app = QApplication.instance() or QApplication(["treadmill"])
     app.setApplicationDisplayName("Treadmill")
     app.setQuitOnLastWindowClosed(False)
-    panel = Panel(treadmill, cap=cap, recordings=recordings, simulate=simulate, **timeouts)
+    panel = Panel(treadmill, cap=cap, recordings=recordings, workouts=workouts, simulate=simulate, **timeouts)
     printer = BackgroundWriter(_write_out)
     errors = Errors(panel, printer.put)
     window = Window(panel)

@@ -21,3 +21,18 @@
 # cap of 5.4 becomes 5.31. The slowest step is 1 mile per hour, slightly more than
 # 1.6 km/h.
 # max_kmh = 6.0
+
+[workouts]
+# The folder for the CSV that each workout in the window leaves (default: workouts, next to
+# where you start the app). It is created when a workout starts; ~ is your home folder.
+# folder = "~/Documents/Treadmill"
+
+[distance]
+# Which distance the window and its CSVs show (default: estimate):
+#   "estimate"   the set speed times the running time, times the factor below
+#   "treadmill"  the treadmill's own count, which has always been 0 on the real one
+#   "none"       no distance
+# kind = "estimate"
+# Corrects the estimate, from 0.5 to 2.0 (default 1.0): the distance you measured divided by
+# the one estimated. It never changes a speed that is sent or shown.
+# factor = 1.05

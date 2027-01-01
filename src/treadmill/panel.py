@@ -20,11 +20,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from treadmill import session
+from treadmill.config import WorkoutSettings
 from treadmill.control import Link
 from treadmill.devices import Device, scan_problem
+from treadmill.recording import BackgroundFile, BackgroundRecorder, FileProblem
 from treadmill.run import CHECK_BEFORE_RECONNECT, CONNECTING, LOST, RECONNECTING, Readings, Run
 from treadmill.session import STOP_KEY, OnKey
 from treadmill.terminal import FASTER_KEY, KEYS, RECONNECT_KEY, SLOWER_KEY, START_KEY
+from treadmill.workout import WorkoutLog
 
 NO_CONNECTION = "There is no connection to the treadmill, so nothing was sent, and it is not remembered."
 STOP_NOT_SENT = "NOT CONNECTED, so Stop was not sent. The app cannot stop the belt now. If it moves, pull the power plug."
@@ -49,6 +52,8 @@ NO_ANSWER = (
 )
 NOT_CHOOSING = "No treadmill is being chosen now, so nothing was done."
 NOT_IN_THE_SCAN = "That device is not from the latest scan, so nothing was connected. Scan again and pick it there."
+LAST_SAVING = 2.0  # seconds, once the owner left, for all files together
+LONGEST_REASON = 32  # letters, for a problem with a file in the window; the messages have all of it
 TRY_AGAIN = 'Not connected. "New run" tries the same treadmill again, "Another treadmill" scans for others.'
 
 
@@ -100,6 +105,10 @@ class View:
     choosing: bool = False  # a real treadmill is being picked and confirmed; there is no run
     scan: ScanView = ScanView()
     not_connected: str = ""  # of a run that is over and never connected: why, and what to check, if known
+    running_s: float = 0.0  # of the whole workout, as its distance
+    distance_m: float | None = 0.0  # None: the owner wants none
+    csv: str = ""  # the path of the workout's CSV; empty: no workout yet
+    log_problem: str = ""  # a CSV or recording that is missing or incomplete now; empty: none
 
 
 NOTHING_YET = RunView(Readings("unknown", None, None, None, None, False))
@@ -198,14 +207,18 @@ class Panel:
     """
 
     def __init__(
-        self, treadmill: Link | RealTreadmill, *, cap: float, recordings: Path, simulate: str | None = None,
-        **timeouts: float,
+        self, treadmill: Link | RealTreadmill, *, cap: float, recordings: Path, workouts: WorkoutSettings,
+        simulate: str | None = None, **timeouts: float,
     ) -> None:
         self.real = treadmill if isinstance(treadmill, RealTreadmill) else None
         self._link: Link | None = None if self.real else treadmill
         self.cap, self._recordings = cap, recordings
         self.simulated, self.simulate = self._link is not None and self._link.simulated, simulate
         self._timeouts = timeouts
+        self.distance_kind = workouts.distance
+        self._log = WorkoutLog(workouts, self.simulated)  # has a lock of its own, and never calls the panel
+        self._recordings_made: list[BackgroundFile] = []
+        self._told: set[tuple[BackgroundFile, str]] = set()  # which problems of which file
         # Guards what follows. Held only for a moment, and never while anything is waited for.
         self._lock = threading.RLock()
         self._decided = threading.Condition(self._lock)  # the owner leaves, or wants a run or a scan
@@ -218,6 +231,7 @@ class Panel:
         self._outcome = ""  # of the current run, as recorded
         self._failed = False  # the window did
         self._code = 0  # the worst so far
+        self._log_failed = False  # something was still missing or incomplete at the very end
         self._runs = self._scans = 0
         self._view = NEW
         with self._lock:
@@ -347,8 +361,36 @@ class Panel:
     # --- what the window shows ---
 
     def view(self) -> View:
+        problem, log = self._log_problem(), self._log.view()
         with self._lock:
-            return replace(self._view, alert="\n".join(filter(None, (self._plug, self._warning))))
+            return replace(
+                self._view, alert="\n".join(filter(None, (self._plug, self._warning))), running_s=log.running_s,
+                distance_m=log.distance_m, csv=str(log.path or ""), log_problem=problem,
+            )
+
+    def _log_problem(self, again: bool = False) -> str:
+        """What is wrong now with the files of this opening, in short.
+
+        In full it becomes a message: once, or with `again` also if it was told before.
+        """
+        parts = []
+        if (csv := self._log.file) and (problem := csv.problem()):
+            self._tell(csv, "The workout CSV", problem, again)
+            parts.append(f"CSV {_in_short(problem)}")
+        bad = [(file, problem) for file in list(self._recordings_made) if (problem := file.problem())]
+        for file, problem in bad:
+            self._tell(file, "The recording", problem, again)
+        if bad:
+            others = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
+            parts.append(f"Recording {_in_short(bad[-1][1])}{others}")
+        return "\n".join(parts)
+
+    def _tell(self, file: BackgroundFile, name: str, problem: FileProblem, again: bool) -> None:
+        with self._lock:
+            if (file, problem.what) in self._told and not again:
+                return
+            self._told.add((file, problem.what))
+        self.say(f"{name} is {problem.what}: {problem.why}.")
 
     def messages(self, limit: int) -> list[str]:
         """The next ones, each once."""
@@ -369,7 +411,7 @@ class Panel:
 
     @property
     def exit_code(self) -> int:
-        return 1 if self._failed else self._code
+        return 1 if self._failed or self._log_failed else self._code
 
     def join(self, timeout: float | None = None) -> bool:
         self._thread.join(timeout)
@@ -385,10 +427,34 @@ class Panel:
                 self._plug = text
             elif text.startswith("WARNING") and "pull the power plug" in text.lower():
                 self._warning = text
+        self._log.message(text)
 
     # --- the runs' thread ---
 
     def _work(self) -> None:
+        try:
+            self._until_left()
+        finally:
+            self._finish_files()
+
+    def _finish_files(self) -> None:
+        """The workout is over. Its files get a moment; one that hangs must not keep the app."""
+        self._log.end()
+        until = time.monotonic() + LAST_SAVING
+        self._log.close(LAST_SAVING)
+        for file in self._recordings_made:
+            file.close(max(0.0, until - time.monotonic()))
+        self._log_failed = bool(self._log_problem(again=True))  # the farewell needs the reason too
+        self._say_results("The workout")
+
+    def _say_results(self, what: str) -> None:
+        """Nothing if there was no start."""
+        if results := self._log.summary():
+            path = self._log.view().path
+            self.say(f"{what}. " + " ".join(results))
+            self.say(f"Workout CSV: {path}" if path else "There is no workout CSV.")
+
+    def _until_left(self) -> None:
         while True:
             with self._lock:
                 while not (self._leaving or self._run_wanted or self._scan_wanted):
@@ -408,6 +474,9 @@ class Panel:
             except BaseException as e:  # the window must learn of it, and can still be closed
                 code = 1
                 self.say(f"The run failed: {session.describe(e)}")
+            self._log_problem()  # tells it, even if nobody asks for the view
+            if not self._leaving:  # else it comes in a moment, for the whole workout
+                self._say_results("The workout so far")
             with self._lock:
                 self._code = max(self._code, code)
                 self._run_is_over()
@@ -461,9 +530,10 @@ class Panel:
         about = {"command": "window", "cap_kmh": self.cap}
         if self.simulate:
             about["simulate"] = self.simulate
+        self._log.begin_run()
         return session.launch(
             self._main, simulated=self.simulated, recordings=self._recordings,
-            printer=lambda: _Messages(self.say), prefix="run", complain=self.say,
+            printer=lambda: _Messages(self.say), prefix="run", background=self._new_recorder,
             intro=[
                 f"Keys: {KEYS}. Closing the window stops too. Stop ends the run.",
                 f"Each {FASTER_KEY} or {SLOWER_KEY} changes the speed by 0.2 km/h, from 1.6 up to the cap of "
@@ -475,6 +545,11 @@ class Panel:
             about=about,
         )
 
+    def _new_recorder(self, *args: object, **about: object) -> BackgroundRecorder:
+        recorder = BackgroundRecorder(*args, **about)
+        self._recordings_made.append(recorder.file)
+        return recorder
+
     async def _main(self, record: Callable[..., None], say: session.Say) -> int:
         def note(kind: str, *args: object, **fields: object) -> None:
             if kind == "end" and run.closed_unstarted:
@@ -482,6 +557,7 @@ class Panel:
             if kind == "end":
                 self._outcome = str(fields["outcome"])
             record(kind, *args, **fields)
+            self._log.record(kind, *args, **fields)
 
         def show() -> None:
             view = run.view()
@@ -522,6 +598,11 @@ class Panel:
         finally:
             with self._lock:
                 self._on_key = None
+
+
+def _in_short(problem: FileProblem) -> str:
+    why = problem.short
+    return f"{problem.what}: {why if len(why) <= LONGEST_REASON else why[:LONGEST_REASON] + '…'}"
 
 
 def _take(items: deque[str], limit: int | None = None) -> list[str]:

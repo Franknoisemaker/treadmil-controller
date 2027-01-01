@@ -30,7 +30,7 @@ from treadmill.control import (
     RunEnded,
     StopResult,
 )
-from treadmill.recording import BackgroundWriter, Recorder, RecordingError
+from treadmill.recording import BackgroundRecorder, BackgroundWriter, Recorder, RecordingError
 
 NEVER_STARTED = "This app never started the belt. If it is moving anyway, pull the power plug."
 NEVER_ACTIVE = (
@@ -41,6 +41,7 @@ CHECK_THE_BELT = (
     "Check that the belt really stands still: the app cannot see it. If it moves, pull the power plug."
 )
 CLOSE_TIMEOUT = 5.0
+SAVING_TIMEOUT = 1.0  # seconds after a run in the window; what is not written by then goes on being written
 # Ctrl-C, a kill, a closing terminal, Ctrl-Z and Ctrl-\: none may leave the belt running.
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP, signal.SIGQUIT)
 STOP_KEY = " "
@@ -402,16 +403,17 @@ def launch(
     intro: list[str],
     about: dict[str, object],
     prefix: str = "belt-test",
-    complain: Say = print,
+    background: Callable[..., BackgroundRecorder] | None = None,
 ) -> int:
     """Run `main(record, say)` with its recording and output; returns the exit code.
 
-    `complain` is told why there is no recording, and so no run.
+    Without a recording there is no run, unless it is made by `background`, for the window: then the run
+    goes on whatever becomes of it, and whoever passed `background` asks it what is wrong and tells the owner.
     """
     try:
-        recorder = Recorder(recordings, simulated, prefix=prefix, **about)
+        recorder = (background or Recorder)(recordings, simulated, prefix=prefix, **about)
     except RecordingError as e:
-        complain(str(e))
+        print(e)
         return 1
     # Printed from another thread: a paused terminal must not hold up Stop.
     output = printer()
@@ -435,12 +437,19 @@ def launch(
     except KeyboardInterrupt:
         pass  # outside the window where signals mean Stop: nothing was running
     finally:
+        path = warning = None
         try:
-            error = recorder.close()
-            warning = f"The recording is INCOMPLETE: {error}" if error else None
+            if isinstance(recorder, BackgroundRecorder):
+                recorder.file.close(SAVING_TIMEOUT)
+                path = recorder.file.path
+            else:
+                path = recorder.path
+                error = recorder.close()
+                warning = f"The recording is INCOMPLETE: {error}" if error else None
         except KeyboardInterrupt:
             warning = "The recording may be incomplete: Ctrl-C interrupted saving it."
-        say(f"Recording: {recorder.path}")
+        if path:
+            say(f"Recording: {path}")
         if warning:
             say(warning)
             code = 1

@@ -9,6 +9,8 @@ dist/
 /config.toml
 # Belt test evidence
 /recordings/
+# Workout CSVs
+/workouts/
 .bmad-loop/runs/
 .bmad-loop/cache/
 .bmad-loop/policy.toml

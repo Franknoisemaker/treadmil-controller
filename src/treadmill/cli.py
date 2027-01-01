@@ -20,7 +20,7 @@ from typing import Callable
 
 from treadmill import belt_test, fitshow, ftms, panel, status_check, terminal
 from treadmill.ble import BleakLink, BleakStatusLink
-from treadmill.config import DEFAULT_PATH, Config, ConfigError, load_config, load_speed_cap
+from treadmill.config import DEFAULT_PATH, Config, ConfigError, load_config, load_speed_cap, load_workout_settings
 from treadmill.devices import DEFAULT_PREFIXES, Device, format_device_list, is_treadmill_name, scan, select_device
 from treadmill.gatt import (
     Char,
@@ -393,6 +393,11 @@ def cmd_window(args: argparse.Namespace) -> int:
     except (ftms.LimitError, ConfigError) as e:
         print(f"{e}. Nothing was sent.")
         return 1
+    try:
+        workouts = load_workout_settings(args.config)
+    except ConfigError as e:
+        print(f"{e}. Nothing was sent.")
+        return 1
     if args.real and not _at_a_terminal():
         print(NEEDS_A_PERSON)
         return 1
@@ -403,7 +408,7 @@ def cmd_window(args: argparse.Namespace) -> int:
         print("Install it with `uv sync`. The other commands, such as `treadmill run`, work without it.")
         return 1
     treadmill = _real_for_a_window(args, config, cap) if args.real else _simulated_for_a_run(args.simulate)
-    return window.run(treadmill, cap=cap, recordings=args.recordings, simulate=args.simulate)
+    return window.run(treadmill, cap=cap, recordings=args.recordings, workouts=workouts, simulate=args.simulate)
 
 
 def _real_for_a_window(args: argparse.Namespace, config: Config, cap: float) -> panel.RealTreadmill:

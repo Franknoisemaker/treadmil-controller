@@ -24,7 +24,9 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from test_panel import FAST, LIKELY, OTHER, Driven, NotSimulated, Real, commands, recordings, speed, whole_run  # noqa: E402
+from test_workout import the_csv  # noqa: E402
 from treadmill import cli, panel, terminal, window  # noqa: E402
+from treadmill.config import WorkoutSettings  # noqa: E402
 from treadmill.control import CANNOT_STOP, NOT_CONFIRMED, PULL_THE_PLUG  # noqa: E402
 from treadmill.fitshow import START, STOP  # noqa: E402
 from treadmill.devices import Device  # noqa: E402
@@ -330,6 +332,149 @@ def test_a_frozen_window_holds_up_nothing(shown, busy):
     assert max(b - a for a, b in zip([began, *asked], [*asked, end])) < 0.3
 
 
+# --- the workout ---
+
+
+def test_a_workout_can_be_read_from_its_csv_alone(shown):
+    s = shown(settings=WorkoutSettings(factor=1.05))
+    s.going()
+    s.click(s.window.faster)
+    s.until(lambda: s.heard("took over 1.8"))
+    s.click(s.window.faster)
+    s.until(lambda: s.heard("took over 2.0"))
+    s.click(s.window.stop)
+    s.until(lambda: s.window.new_run.isEnabled())
+    (path,) = s.csvs.iterdir()
+    assert s.window.log.full_text == f"Workout CSV: {path}" and s.heard(f"Workout CSV: {path}")
+    assert s.heard("The workout so far. Speeds reported as set within 5 s: 2 of 2. Stop: written ")
+    s.window.messages.clear()
+    s.click(s.window.new_run)
+    s.ready()
+    s.click(s.window.start)
+    s.until(lambda: s.heard("it reports running"))
+    s.click(s.window.faster)
+    s.until(lambda: s.heard("took over 1.8"))
+    s.click(s.window.stop)
+    s.until(lambda: s.window.new_run.isEnabled())
+    running, distance = s.window.values[4].text(), s.window.values[5].text()
+    s.window.close()
+    assert s.code() == 0
+
+    rows = the_csv(s.csvs)  # from here on only this
+    assert rows[0]["event"] == "workout-start" and rows[-1]["event"] == "workout-end"
+    taken = [r["result"] for r in rows if r["event"] == "result" and r["command"] == "speed"]
+    stops = [float(r["stop_delay_ms"]) for r in rows if r["stop_delay_ms"]]
+    begun = [datetime.fromisoformat(r["time"]) for r in rows]
+    assert begun == sorted(begun) and {r["run"] for r in rows} == {"1", "2"}
+    assert sum(r["event"] == "disconnect" for r in rows) == 0
+    length = (begun[-1] - begun[0]).total_seconds()
+    assert length == pytest.approx(float(rows[-1]["workout_s"]), abs=0.01)
+
+    # The same as in the recordings, and in the window.
+    first, second = recordings(s.folder)
+    entries = first + second
+    assert taken == ["yes"] * 3 == ["yes" for e in entries if e.get("bytes", "").startswith("02 53 02") and e["kind"] == "command"]
+    assert stops == [e["since_stop_ms"] for e in entries if "since_stop_ms" in e] and max(stops) < 500
+    recorded = [datetime.fromisoformat(e["t"]).timestamp() for e in entries if e["kind"] == "command"]
+    logged = [datetime.fromisoformat(r["time"]).timestamp() for r in rows if r["event"] == "command"]
+    assert logged == pytest.approx(recorded, abs=0.1) and len(logged) == 7
+    assert running == window.minutes(float(rows[-1]["running_s"])) and float(rows[-1]["running_s"]) > 0
+    assert distance == window.metres(float(rows[-1]["distance_m"]))
+    estimate = before = 0
+    for r in rows:
+        if r["event"] == "reading":
+            estimate += 1.05 * float(r["set_speed_kmh"]) / 3.6 * (float(r["running_s"]) - before)
+            before = float(r["running_s"])
+    assert float(rows[-1]["distance_m"]) == pytest.approx(estimate, rel=0.01)
+
+
+def test_the_real_workout_says_real(staged):
+    s = staged()
+    pick(s)
+    confirm(s)
+    s.going()
+    s.window.close()
+    assert s.code() == 0
+    (path,) = s.csvs.iterdir()
+    assert path.stem.endswith("-real") and {r["treadmill"] for r in the_csv(s.csvs)} == {"real"}
+
+
+def test_the_csv_survives_a_kill(start, tmp_path):
+    a = start().going()
+    time.sleep(1)
+    at = time.time()
+    a.process.kill()
+    a.process.wait()
+    rows = the_csv(tmp_path / "workouts")
+    assert -0.1 < at - datetime.fromisoformat(rows[-1]["time"]).timestamp() < 2
+    assert rows[-1]["event"] != "workout-end" and any(r["event"] == "reading" for r in rows)
+
+
+def test_the_folder_and_factor_of_the_config(start, tmp_path):
+    (tmp_path / "config.toml").write_text('[workouts]\nfolder = "a/new one"\n[distance]\nfactor = 1.05\n')
+    a = start().going().send("ctrl-c")
+    assert a.exit() == 0 and not (tmp_path / "workouts").exists()
+    rows = the_csv(tmp_path / "a" / "new one")
+    assert {r["distance_factor"] for r in rows} == {"1.05"}
+    assert "Workout CSV: " in a.out.decode() and "The workout. Speeds: none to judge" in a.out.decode()
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_a_wrong_setting_is_refused_before_the_window(monkeypatch, tmp_path, capsys, real):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(window, "run", lambda *a, **k: pytest.fail("it opened"))
+    monkeypatch.setattr(cli, "_at_a_terminal", lambda: True)
+    (tmp_path / "config.toml").write_text("[distance]\nfactor = 2.1\n")
+    assert cli.main(["window", *(["--real"] if real else [])]) == 1
+    assert capsys.readouterr().out == (
+        "config.toml: [distance] factor must be a number from 0.5 to 2.0, not 2.1. Nothing was sent.\n")
+
+
+LOG_PROBLEMS = (
+    "CSV MISSING: Permission denied",
+    "CSV INCOMPLETE so far: the disk is too slow\nRecording INCOMPLETE: Resource temporarily unavailable… (and 12 more)",
+)
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_a_log_problem_is_readable_at_every_stage(shown, staged, monkeypatch, real):
+    s = staged() if real else shown()
+    w, showing = s.window, [None]
+    s.until(lambda: not s.panel.view().run.connecting) if not real else None
+    monkeypatch.setattr(s.panel, "view", lambda: showing[0])
+    places = set()
+    for v in [*([replace(panel.NEW, choosing=True)] if real else []), *views()]:
+        for problem in ("", *LOG_PROBLEMS):
+            showing[0] = replace(v, log_problem=problem, csv="/somewhere/workout.csv")
+            w.refresh()
+            assert w.log.isVisible() and w.log.text() == (problem or "Workout CSV: /somewhere/workout.csv")
+            assert w.log.font().pixelSize() >= 11
+            places.add(w.log.geometry().getRect())
+    assert len(places) == 1 and w.size() == w.minimumSize() and w.height() <= (800 if real else 720)
+    assert not w.log.geometry().intersects(w.stop.geometry()) and w.rect().contains(w.log.geometry())
+    colour = lambda: w.grab().toImage().pixelColor(w.log.geometry().topRight() + QPoint(-6, 6)).name()
+    assert colour() not in ("#ffd800", "#c00000")
+    with_problem = colour()
+    showing[0] = replace(showing[0], log_problem="")
+    w.refresh()
+    assert colour() != with_problem
+
+
+def test_a_log_problem_stays_in_the_window_from_run_to_run(shown, tmp_path):
+    (tmp_path / "workouts").write_text("a file")
+    s = shown()
+    s.going()
+    s.until(lambda: s.window.log.text() == "CSV MISSING: File exists")
+    s.click(s.window.stop)
+    s.until(lambda: s.window.new_run.isEnabled())
+    assert s.window.log.text() == "CSV MISSING: File exists" and s.heard("There is no workout CSV.")
+    s.click(s.window.new_run)
+    s.until(lambda: s.window.heading.text().startswith("Connected"))
+    assert s.window.log.text() == "CSV MISSING: File exists"
+    s.window.close()
+    assert s.code() == 1
+
+
 # --- layout ---
 
 
@@ -374,7 +519,7 @@ def test_stop_is_always_there_and_nothing_moves(shown, monkeypatch):
         w.layout().activate()
         assert w.stop.isVisible() and w.stop.isEnabled() and w.rect().contains(w.stop.geometry())
         assert w.confirm.isVisible() == (v.run.readings.can_confirm and not v.over)
-        for text in (w.heading, w.warning, *w.values, w.notice):
+        for text in (w.heading, w.warning, *w.values, w.notice, w.log):
             assert text.text() == text.full_text and text.font().pixelSize() >= text.SMALLEST
         places.add(tuple((b.x(), b.y(), b.width(), b.height()) for b in [*buttons, w.messages, w.warning]))
     assert len(places) == 1
@@ -405,12 +550,15 @@ def test_what_is_not_known_is_called_unknown():
     assert window.reading_texts(v) == ("running", "1.9 km/h", "1:15", "2.4 km/h")
 
 
-def test_readings_are_labelled_and_there_is_no_distance(shown):
-    s = shown()
-    s.going()
-    texts = [label.text().lower() for label in s.window.findChildren(window.QLabel)]
-    assert "set to" in texts and not any("distance" in t or t.endswith(" m") for t in texts)
-    assert not any("distance" in b.text().lower() for b in s.window.findChildren(QPushButton))
+@pytest.mark.parametrize("kind, caption, text", [
+    ("estimate", "Distance (estimate)", "0 m"), ("treadmill", "Distance (treadmill)", "0 m"), ("none", "Distance", "off"),
+])
+def test_readings_are_labelled(shown, kind, caption, text):
+    s = shown(settings=WorkoutSettings(distance=kind))
+    s.until(lambda: s.window.values[5].text() == text)
+    texts = [label.text() for label in s.window.findChildren(window.QLabel)]
+    assert "Set to" in texts and "Total running time" in texts
+    assert [t for t in texts if "distance" in t.lower()] == [caption]
 
 
 def test_readings_arrive_within_a_second(shown):
@@ -586,7 +734,7 @@ def test_the_command(monkeypatch, tmp_path, capsys):
         assert cli.main(["window", *(["--simulate", name] if name else [])]) == 0
         link, options = calls[-1]
         assert link.simulated and link.as_real and link.reports_set_speed == (name != "too-fast")
-        assert options == {"cap": 10.0, "recordings": Path("recordings"), "simulate": name}
+        assert options == {"cap": 10.0, "recordings": Path("recordings"), "workouts": WorkoutSettings(), "simulate": name}
     (tmp_path / "config.toml").write_text("[speed]\nmax_kmh = 5\n")
     assert cli.main(["window"]) == 0 and calls[-1][1]["cap"] == 5.0
     n = len(calls)
@@ -619,7 +767,7 @@ def test_the_command_for_the_real_treadmill(monkeypatch, tmp_path, capsys):
     (tmp_path / "config.toml").write_text('[speed]\nmax_kmh = 5\n[scan]\nname_prefixes = ["XY-"]\n')
     assert cli.main(["window", "--real", "--timeout", "2"]) == 0
     ((real, options),) = calls
-    assert options == {"cap": 5.0, "recordings": Path("recordings"), "simulate": None}
+    assert options == {"cap": 5.0, "recordings": Path("recordings"), "workouts": WorkoutSettings(), "simulate": None}
     assert scans == links == []  # only the window asks for them
     assert asyncio.run(real.scan()) == [LIKELY] and scans == [(2.0, ("XY-",))] and real.scan_time == 2.0
     assert real.is_likely(Device("XY-1", "A")) and not real.is_likely(LIKELY)

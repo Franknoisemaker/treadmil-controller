@@ -11,6 +11,7 @@ import pytest
 from bleak.exc import BleakBluetoothNotAvailableError, BleakBluetoothNotAvailableReason
 
 from treadmill import cli, fitshow, panel, terminal
+from treadmill.config import WorkoutSettings
 from treadmill.control import CANNOT_STOP, ENDS_THE_CONNECTION, MAY_RESTART, NOT_CONFIRMED, OFFER_STANDSTILL
 from treadmill.devices import Device
 from treadmill.fitshow import QUESTIONS, START, STOP
@@ -88,10 +89,14 @@ class Real:
 class Driven:
     """A panel under way, and all it said."""
 
-    def __init__(self, folder, name=None, timeouts={}, link=None, **faults):
+    def __init__(self, folder, name=None, timeouts={}, link=None, settings=None, **faults):
         self.folder, self.said = folder, []
         self.sim = link or simulated(name, **faults)
-        self.panel = Panel(self.sim, cap=10.0, recordings=folder, simulate=name, **{**FAST, **timeouts})
+        self.csvs = folder.parent / "workouts"
+        self.panel = Panel(
+            self.sim, cap=10.0, recordings=folder, workouts=replace(settings or WorkoutSettings(), folder=self.csvs),
+            simulate=name, **{**FAST, **timeouts},
+        )
 
     def until(self, condition, timeout=10):
         end = time.monotonic() + timeout
@@ -583,17 +588,24 @@ def test_the_warning_of_a_silent_treadmill_is_an_alert(driven):
 # --- what goes wrong ---
 
 
-def test_no_recording_no_run(driven, tmp_path, capsys):
+def test_without_a_recording_the_run_goes_on_and_says_so(driven, tmp_path, capsys):
     (tmp_path / "recordings").write_text("a file")
     d = driven()
+    d.going()
+    assert d.panel.view().log_problem == "Recording MISSING: File exists"
+    assert d.heard("The recording is MISSING: it cannot be created in ") and not d.heard("Recording: ")
+    d.press(" ")
     d.until(lambda: d.over)
-    assert d.heard("Cannot create the recording") and d.panel.view().can_go_again and d.sim.writes == []
-    assert capsys.readouterr().out == ""
+    assert d.sim.commands == [START, STOP] and d.panel.view().can_go_again and capsys.readouterr().out == ""
     (tmp_path / "recordings").unlink()
+    assert sum("The recording is MISSING" in text for text in d.all()) == 1
+    d.said.clear()
     d.panel.new_run()
     d.ready()
+    assert "Recording MISSING" in d.panel.view().log_problem  # the first one still is
     d.leave()
-    assert d.code() == 1
+    assert d.code() == 1 and len(recordings(d.folder)) == 1
+    assert sum("The recording is MISSING" in text for text in d.all()) == 1  # once more, for the farewell
 
 
 def test_a_run_that_cannot_connect_can_be_tried_again(driven):
@@ -983,9 +995,11 @@ def test_stop_while_connecting_gives_no_advice_about_the_treadmill(staged):
     assert d.panel.view().not_connected == "you stopped it before the belt was started"
 
 
-def test_without_a_recording_there_is_no_reason(staged, tmp_path):
+def test_a_real_run_goes_on_without_a_recording_too(staged, tmp_path):
     (tmp_path / "recordings").write_text("a file")
     d = staged()
     d.panel.connect(LIKELY, cli.CONFIRMATION)
-    d.until(lambda: d.over)
-    assert d.panel.view().not_connected == "" and d.heard("Cannot create the recording")
+    d.going()
+    assert "Recording MISSING" in d.panel.view().log_problem and d.real.sims[0].commands == [START]
+    d.leave()
+    assert d.code() == 1 and d.real.sims[0].commands == [START, STOP]

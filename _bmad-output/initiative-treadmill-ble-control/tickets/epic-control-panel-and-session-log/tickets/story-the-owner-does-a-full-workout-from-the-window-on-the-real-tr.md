@@ -57,3 +57,4 @@ Only the owner can do this one, at the treadmill: first beside the belt with the
 - High risk: someone is on the belt. Extra check: criteria 1 and 2.
 - From 3.1, never tried on the real display: that Start works and since_stop_ms is plausible with real mouse and key event times, that Cmd-Q sends Stop first, and App Nap with the window hidden or covered.
 - From 3.2, never tried with real Bluetooth: the scan and the macOS permission question from the window, picking and connecting (also a second run on the same treadmill), closing the window while it connects, and typing the confirmation (Space must type there, and be Stop right after).
+- From 3.3: no CSV was opened in Numbers or Excel yet; open the first real one in both. The factor to set is the measured distance divided by the estimated one ([distance] factor in config.toml).

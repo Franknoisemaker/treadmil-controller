@@ -151,7 +151,7 @@ uv run treadmill window --real                     # MOVES THE REAL BELT, after 
 ```
 
 The window drives the same run as `treadmill run`, with the same steps, limits, warnings and recording
-(`"command": "window"` in its first line). Without `--real` it drives **only a simulated treadmill**, and cannot be
+(`"command": "window"` in its first line). Unlike there, a run goes on if its recording cannot be made. Without `--real` it drives **only a simulated treadmill**, and cannot be
 switched to the real one while it is open. The title and the top line always say which of the two it is.
 `--recordings`, `--config` and `--timeout` work as for `run`; for `--real` see
 [below](#the-window-on-the-real-treadmill).
@@ -161,14 +161,17 @@ switched to the real one while it is open. The title and the top line always say
 - The letters `s`, `u`, `d`, `y` and `r` do the same as in the terminal; the buttons show theirs, except
   `r` (reconnect), which has no button yet. A Start or Faster that reaches the app more than a second late,
   because the window did not respond, is not carried out, and the app says so.
-- At the top are the state, the speed the treadmill is **set to**, the time, and a speed that still waits
-  to be sent. What is not known yet says "unknown". All messages are at the bottom, and can be scrolled back to.
+- At the top are the state, the speed the treadmill is **set to**, the time, a speed that still waits
+  to be sent, and the running time and distance of the whole workout. What is not known yet says "unknown". All
+  messages are at the bottom, and can be scrolled back to.
+- Once the belt was started, a line under the heading shows where the [workout's CSV](#the-workout-csv) is. It turns
+  purple for as long as that CSV or a recording is missing or incomplete.
 - A warning to **pull the power plug** stands on yellow until the run has ended and the stop was confirmed. Milder
   advice about the plug, such as a normal stop gives too, is only among the messages.
 - When the treadmill stays on "stopping", the button **The belt stands still** appears below Stop. It does the
   same as `y`.
 - **New run**, after a run has ended and its stop was confirmed, connects again and begins at the slowest speed.
-  The belt starts only when you press Start. Each run has its own recording.
+  The belt starts only when you press Start. Each run has its own recording; all of them share one workout CSV.
 - A run that never connected says so at the top, and why.
 
 **Leaving**: close the window, quit, press Ctrl-C in the terminal, or close the terminal. If start was sent, the app
@@ -186,13 +189,90 @@ If the window's own code fails, the app sends Stop if this run may have started 
 error. During a run it also records it, as `window-error`.
 
 **Exit code**: that of the worst run, as for `run`; a run that you closed before starting anything counts as 0,
-unless its connection was lost. A connection that failed counts as 1, even if a later try worked. Closing the window
+unless its connection was lost. It is also 1 if the workout CSV or a recording is still missing or incomplete at the end.
+A connection that failed counts as 1, even if a later try worked. Closing the window
 before you confirmed a treadmill is 0, also after a scan that failed.
 It is 1 after an error in the window, and when the window still hangs 5 seconds after everything else is over:
 the app is then ended without it.
 
 The window needs PySide6 (`uv sync` installs it). All other commands work without it. It is kept below 6.12,
 because later versions no longer install on macOS 13.
+
+### The workout CSV
+
+A **workout** is everything from the first start until you close the window, breaks included. It leaves one CSV,
+`workouts/workout-<date>-<time>-simulated.csv` or `…-real.csv`. Without a start there is none. It opens in Numbers and
+Excel as a table (commas, decimal points, UTF-8). In Excel this holds where the Mac's region uses a decimal point, such
+as Mexico or the US; with a decimal comma, the file has to be imported, with the comma as separator. When a run ends, the messages show its path, the results so far, and
+the total running time and distance; the final ones are also printed in the terminal.
+
+The CSV has a row for everything that happens, written as it happens: after a crash only the last moment is missing.
+Every file has the same columns; a cell that does not apply is empty.
+
+| Column | What it holds |
+|---|---|
+| `time` | local date and time |
+| `workout_s` | seconds since the workout began |
+| `run` | 1 for the first run, and so on, also for runs that never connected or started. A break belongs to the run before it |
+| `treadmill` | `simulated` or `real` |
+| `event` | what the row is about, see below |
+| `state` | the treadmill's state, as far as it is known |
+| `set_speed_kmh` | in a `reading`: the speed the treadmill says it is set to, in real km/h |
+| `elapsed_s` | in a `reading`: the treadmill's own clock |
+| `running_s` | how long the belt has run in this workout |
+| `distance_m` | the distance of this workout so far |
+| `distance_kind` | `estimate`, `treadmill` or `none`, see below |
+| `distance_factor` | the correction factor that is in `distance_m`; only for an estimate |
+| `command` | `start`, `speed` or `stop` |
+| `command_speed_kmh` | the speed that was sent, after rounding to the treadmill's steps |
+| `result` | in a `result`: what became of that command |
+| `result_after_s` | seconds from the command to its result |
+| `stop_delay_ms` | milliseconds from the moment Stop was asked for, by you or the app, to its write. The app's timed repeats have none |
+| `detail` | messages, reasons and everything else, in words |
+
+| `event` | When |
+|---|---|
+| `workout-start`, `workout-end` | the first start, and the window was closed. The end has the results and totals in words. Without it the app was killed |
+| `run-start`, `run-end` | a run begins (the first one in the CSV at its start) and ends; `detail` says how, and who confirmed the stop |
+| `reading` | the treadmill reported speed and time, about once a second |
+| `state` | the state changed |
+| `command` | a start, speed or Stop was sent |
+| `result` | of a speed: `yes` if the treadmill reported it within 5 seconds and within 0.1 km/h, else `no`. Of start and Stop: `accepted`. `interrupted`: a newer speed, Stop, a lost connection or the end came first |
+| `write-failed` | a command could not be written |
+| `message` | what the window said |
+| `disconnect` | the connection was lost without you asking for it |
+| `reconnect`, `reconnect-result`, `taken-over`, `silent`, `heard-again`, `let-go` | as in the [recording](#a-run) |
+| `standstill-confirmed` | you said that the belt stands still |
+| `unit`, `notification`, `window-error` | the speed unit, other raw data from the treadmill, and an error of the window |
+
+**The three goals**, from the CSV alone:
+
+1. *Speed changes stick*: among the rows with `event` = `result` and `command` = `speed`, the share of `yes` in
+   `yes` and `no`. `interrupted` does not count. A speed that is sent again is judged again.
+2. *Stop is immediate*: the largest `stop_delay_ms`.
+3. *The connection holds*: the number of `disconnect` rows, and the last `workout_s` for how long the workout was.
+
+**The distance is an estimate.** The real treadmill has always reported 0, so the app adds up the set speed times the
+running time, by the treadmill's own clock. The countdown, the time after Stop was accepted, and gaps of more than
+3 seconds between two readings add nothing. To correct it, walk or measure a known distance and set the factor in
+`config.toml`; it applies to later workouts, and never changes a speed that is sent or shown. Older CSVs stay as they
+are, and hold all it takes to work out their distance again.
+
+```toml
+[workouts]
+folder = "~/Documents/Treadmill"  # created if missing; without this, "workouts" where you start the app
+
+[distance]
+kind = "estimate"   # or "treadmill" for its own count (also only while it runs), or "none"
+factor = 1.05       # 0.5 to 2.0, for the estimate only
+```
+
+A wrong or misspelled setting is refused before the window opens.
+
+**Logging never gets in the way.** If the folder cannot be made, or the disk is full or hangs, the run goes on and Stop
+is as fast as ever. The window then says `MISSING`, `INCOMPLETE` (nothing more is written to that file) or
+`INCOMPLETE so far` (something has waited for more than 2 seconds), for the CSV and for the run's recording alike.
+The messages give the full reason.
 
 ### The window on the real treadmill
 

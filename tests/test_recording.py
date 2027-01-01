@@ -1,12 +1,15 @@
 import json
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from treadmill.control import Controller
-from treadmill.recording import BackgroundWriter, Recorder, RecordingError, load_recording, replay, speed_changes
+from treadmill.recording import (
+    BackgroundFile, BackgroundRecorder, BackgroundWriter, Recorder, RecordingError, load_recording, replay, speed_changes,
+)
 from treadmill.simulator import SimulatedTreadmill
 
 CAPTURES = sorted((Path(__file__).parent.parent / "docs/hardware/captures").glob("belt-test-2026-12-30-*-real.jsonl"))
@@ -96,6 +99,53 @@ def test_put_does_not_wait_for_a_blocked_writer():
     w.put("a")
     assert w.close(timeout=0.05) is False
     release.set()
+
+
+# --- made in the background, for the window ---
+
+
+def test_the_background_makes_the_same_recording(tmp_path):
+    ours, theirs = (kind(tmp_path / "new", True, prefix=name, cap_kmh=10.0) for kind, name in (
+        (BackgroundRecorder, "ours"), (Recorder, "theirs")))
+    for r in (ours, theirs):
+        r.write("command", "fff2", b"\x08\x01", since_stop_ms=1.2)
+        r.write("state", state="running")
+    assert ours.file.close(5) and theirs.close() is None and ours.file.problem() is None
+    assert ours.file.path.name.replace("ours", "theirs") == theirs.path.name
+    without_time = lambda path: [{k: v for k, v in e.items() if k != "t"} for e in load_recording(path)]
+    assert without_time(ours.file.path) == without_time(theirs.path)
+    ours.write("state", state="too late")
+    assert ours.file.problem() is None and len(load_recording(ours.file.path)) == 3
+
+
+def test_a_background_recording_never_raises(tmp_path):
+    (tmp_path / "file").write_text("")
+    r = BackgroundRecorder(tmp_path / "file", True, prefix="run")
+    r.write("state", state="running")
+    assert r.file.close(5) and r.file.path is None
+    assert r.file.problem().what == "MISSING" and str(tmp_path / "file") in r.file.problem().why
+    r = BackgroundRecorder(tmp_path, True, prefix="run")
+    r.write("state", state=object())  # not for JSON
+    r.write("state", state="running")
+    assert r.file.close(5) and r.file.problem().what == "INCOMPLETE"
+    assert [e["kind"] for e in load_recording(r.file.path)] == ["run", "state"]
+
+
+def test_a_file_that_waits_says_so_until_it_is_written(tmp_path, monkeypatch):
+    release = threading.Event()
+    f = BackgroundFile(tmp_path, "x", ".csv")
+    write = f._write
+    monkeypatch.setattr(f, "_write", lambda data: (release.wait(5), write(data)))
+    f.put("a\n"), f.put("b\n")
+    assert f.problem() is None  # not yet
+    began = time.monotonic()
+    while not f.problem():
+        assert time.monotonic() - began < 4
+        time.sleep(0.01)
+    assert time.monotonic() - began > 1.9 and f.problem().what == "INCOMPLETE so far"
+    assert f.close(0.05) is False and f.problem()
+    release.set()
+    assert f.close(5) and f.problem() is None and f.path.read_text() == "a\nb\n"
 
 
 # --- the state and the speeds, from the real recordings ---
