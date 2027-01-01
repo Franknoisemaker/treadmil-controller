@@ -25,6 +25,8 @@ T = TypeVar("T")
 
 PULL_THE_PLUG = "PULL THE POWER PLUG NOW. The app cannot confirm that the belt has stopped."
 ENDS_THE_APP = "Pulling the plug also ends the app, because the connection drops."
+ENDS_THE_CONNECTION = "Pulling the plug also drops the connection; Ctrl-C then leaves the app."
+CANNOT_STOP = "The app can no longer stop the belt. If it is moving, PULL THE POWER PLUG."
 NOT_CONFIRMED = (
     "The treadmill has not confirmed the stop: it still reports stopping. "
     "If the belt moves, PULL THE POWER PLUG."
@@ -34,7 +36,7 @@ OFFER_STANDSTILL = (
     f"Look at the belt. If it stands still, press {STANDSTILL_KEY}: "
     "the app then ends and sends nothing more."
 )
-KEEPS_TRYING = f"The app sends Stop again whenever the treadmill does not accept it. {ENDS_THE_APP}"
+KEEPS_TRYING = "The app sends Stop again whenever the treadmill does not accept it."
 MAY_RESTART = "Stop sent again now could start the belt again"
 LEARN_TRIES = 3
 TOO_FAST_UNITS = 30  # 0.01 real km/h, as all units here; above the speed asked for
@@ -101,7 +103,7 @@ class _WriteFailed(Exception):
 
 
 class _GaveWay(Exception):
-    """Not written: a question while Stop goes first, or anything once the owner confirmed the standstill."""
+    """Not written: a question while Stop goes first, or anything once the app is done with this connection."""
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,8 @@ class _Message:
 
 
 class Controller:
+    """Everything about one connection. A run that reconnects gets a new one each time."""
+
     def __init__(
         self,
         link: Link,
@@ -149,7 +153,12 @@ class Controller:
         plug_interval: float = 5.0,  # from a Stop action to the advice to pull the plug, and between those
         watch_time: float = 10.0,  # of a resting state without a break, after Stop
         unwind_timeout: float = 0.2,
+        silent_after: float = 5.0,  # without any data, until the owner is warned
+        let_go_after: float = 60.0,  # of accepted "stopping" with nobody at the terminal
         show_raw: bool = True,  # say every answer and notification, not only record it
+        outlives_drops: bool = False,  # the run goes on after a drop, so nothing is written to the dead link
+        reconnecting: bool = False,  # not the run's first connection
+        started_before: bool = False,  # this run sent start on an earlier connection
     ) -> None:
         self._cap = ftms.cap_units(cap_kmh)
         self._link = link
@@ -171,7 +180,12 @@ class Controller:
         self._plug_interval = plug_interval
         self._watch_time = watch_time
         self._unwind_timeout = unwind_timeout
+        self._silent_after = silent_after
+        self._let_go_after = let_go_after
         self._show_raw = show_raw
+        self._outlives_drops = outlives_drops
+        self._reconnecting = reconnecting
+        self._started_before = started_before
 
         self.monitor = ftms.Monitor()
         self.state: fitshow.State | None = None  # the latest FitShow state
@@ -185,13 +199,23 @@ class Controller:
         self.has_standstill_key = False  # the owner can press STANDSTILL_KEY
         self.standstill_offered = False  # and was just told to, if the belt stands still
         self.standstill_confirmed = False  # by the owner: from then on nothing is written
+        self.let_go = False  # nobody is there and Stop stays unconfirmed: nothing is written from then on
+        self.connected = False  # all channels were subscribed; stays True after a drop
+        self.silent = False  # connected, but nothing has been heard for a while
         self.on_change: Callable[[], None] = lambda: None  # called whenever something happened
+        # Only with `outlives_drops`, and always at once:
+        self.on_connected: Callable[[], None] = lambda: None
+        self.on_lost: Callable[[], None] = lambda: None  # the connection that worked has dropped
+        self.on_taken_over: Callable[[], None] = lambda: None  # a belt that this run started earlier still runs
         self.closed = False  # set once the recording's last entry is due; later data is ignored
 
         self._ended = asyncio.Event()
         self._finished = False
         self._dropped = False
         self._waiters: set[asyncio.Future] = set()  # see `_until`
+        self._alone_since: float | None = None  # when the terminal was closed
+        self._heard_at = 0.0
+        self._silence_timer: asyncio.TimerHandle | None = None
 
         # Writing: one write at a time, except that Stop pushes the current one aside.
         self._lock = asyncio.Lock()  # held by a command until its state was asked
@@ -231,6 +255,7 @@ class Controller:
         self._stale_answer_due = False  # a state question from before it is still unanswered
         self._zero_since_accepted = False  # a set speed of 0 was reported
         self._rest_since: float | None = None  # when the resting states began that go on until now
+        self._stopping_since: float | None = None  # the same for "stopping", since Stop was accepted
         self._watching = False  # the owner was told that Stop seems to have worked
         self._pressed_at: float | None = None  # Ctrl-C again, before Stop could be answered
         self._press_timer: asyncio.TimerHandle | None = None
@@ -287,6 +312,76 @@ class Controller:
                 self._waiters.discard(waiter)
         return True
 
+    # --- the connection ---
+
+    def connection_works(self) -> None:
+        """All channels are subscribed: from here on Stop can be sent, and silence counts."""
+        if self._ended.is_set():
+            return  # given up, or dropped again
+        self.connected = True
+        self._heard_at = time.monotonic()
+        self._check_silence()
+        if self._outlives_drops:
+            # The belt may still run from an earlier connection, so from here on the owner's Stop
+            # is written even without a start.
+            self.stop_without_start = True
+            self.on_connected()
+            self._take_over()
+
+    def _check_silence(self) -> None:
+        left = self._heard_at + self._silent_after - time.monotonic()
+        if left > 0:
+            self._silence_timer = asyncio.get_running_loop().call_later(left, self._check_silence)
+            return
+        self._silence_timer, self.silent = None, True
+        self._record("silent", after_s=self._silent_after)
+        self._say(
+            f"WARNING: the app no longer hears from the treadmill: no data for {self._silent_after:g} s. "
+            "The speed and state shown are old. Stop is still sent. If the belt does not stop, "
+            "pull the power plug."
+        )
+        self._notify()
+
+    def _heard(self) -> None:
+        self._heard_at = time.monotonic()
+        if self.silent:
+            self.silent = False
+            self._record("heard-again")
+            self._say("The app hears from the treadmill again.")
+            if not self._finished:
+                self._check_silence()
+
+    def _end_silence_watch(self) -> None:
+        if self._silence_timer:
+            self._silence_timer.cancel()
+            self._silence_timer = None
+
+    @property
+    def started_in_this_run(self) -> bool:
+        return self.start_attempted or self._started_before
+
+    def _take_over(self) -> None:
+        """Once the belt is seen to run from this run's earlier start, this connection counts as started."""
+        if not self._started_before or self.start_attempted or not self.connected or self._ended.is_set():
+            return
+        if self.state is None or self.state.code not in ACTIVE or not self._speed:
+            return
+        if time.monotonic() - min(self._state_at, self._speed_at) > self._fresh_for:
+            return
+        self.start_attempted = self.was_active = True
+        # Whatever it is set to now is what counts: else a faster belt would be stopped as too fast.
+        self._asked_speed = max(ftms.MIN_UNITS, self._speed)
+        self._record("taken-over", state=str(self.state), set_kmh=self._speed / 100)
+        self.on_taken_over()
+
+    def _may_run_from_before(self) -> bool:
+        """Whether an earlier start of this run may still move the belt, as far as this connection knows."""
+        if not self._started_before or not self.connected:
+            return False
+        # A Stop sent to a treadmill that is already stopping could start it again.
+        known = self.state is not None and time.monotonic() - self._state_at <= self._fresh_for
+        return not (known and self.state.code in STOP_ACCEPTED)
+
     # --- before start ---
 
     async def learn(self) -> None:
@@ -337,15 +432,21 @@ class Controller:
             problem = f"the belt may already be moving: the treadmill is set to {self._speed / 100:.1f} km/h"
         elif now - self._speed_at > self._fresh_for:
             problem = "the treadmill no longer reports the speed it is set to"
-        elif self.unit is None:
-            if self._range_raw is None:
-                problem = "the treadmill did not say its speed range"
-            elif fitshow.read_range(self._range_raw) is None:
-                problem = f"the treadmill's speed range cannot be read ({self._range_raw.hex(' ')})"
-            else:
-                problem = f"the treadmill's speed range ({self._range_raw.hex(' ')}) is not the known one"
-            problem += ", so its speed unit is not known and the belt could run too fast"
+        else:
+            problem = self.unit_problem()
         return problem
+
+    def unit_problem(self) -> str:
+        """Why the speed unit is not known; empty when it is."""
+        if self.unit is not None:
+            return ""
+        if self._range_raw is None:
+            problem = "the treadmill did not say its speed range"
+        elif fitshow.read_range(self._range_raw) is None:
+            problem = f"the treadmill's speed range cannot be read ({self._range_raw.hex(' ')})"
+        else:
+            problem = f"the treadmill's speed range ({self._range_raw.hex(' ')}) is not the known one"
+        return f"{problem}, so its speed unit is not known and the belt could run too fast"
 
     # --- questions ---
 
@@ -559,7 +660,7 @@ class Controller:
             await self._unwind(writing)
             problem = f"no confirmation within {timeout:g} s"
         elif writing.cancelled():
-            problem = "Stop goes first"
+            problem = "the connection dropped" if self._dropped else "Stop goes first"
         else:
             try:
                 return writing.result()
@@ -571,7 +672,7 @@ class Controller:
 
     async def _write(self, message: _Message) -> None:
         """The write point. Nothing here awaits between the checks and the write."""
-        if self.standstill_confirmed:
+        if self._silenced:
             raise _GaveWay
         extra: dict[str, object] = {}
         question = message.data in fitshow.QUESTIONS
@@ -655,9 +756,10 @@ class Controller:
     # --- what the treadmill sends ---
 
     def on_data(self, channel: str, data: bytes) -> None:
-        if self.closed:
+        if self.closed or (self._dropped and self._outlives_drops):
             return
         data = bytes(data)
+        self._heard()
         if channel == fitshow.NOTIFY:
             self._record("answer", channel, data)
             self._on_fitshow(data)
@@ -725,10 +827,15 @@ class Controller:
                 self._rest_since = None
             elif self._rest_since is None or now - before > self._fresh_for:
                 self._rest_since = now
+            if state.code != fitshow.STOPPING or not self._accepted():
+                self._stopping_since = None
+            elif self._stopping_since is None or now - before > self._fresh_for:
+                self._stopping_since = now
             if accepted and state.code in ACTIVE:
                 self._starts_again(f"the treadmill reports: {state}")
+            self._take_over()
             self._on_state(state)
-        elif fitshow.is_range(data) and not self.start_attempted:
+        elif fitshow.is_range(data) and (not self.start_attempted or self.unit is None):
             speeds = fitshow.read_range(data)
             if speeds is None and self._range_raw is not None and fitshow.read_range(self._range_raw):
                 return  # such as an echo of the question: the readable one stands
@@ -760,6 +867,7 @@ class Controller:
         if frame is None or frame.speed_kmh is None:
             return
         self._speed, self._speed_at = round(frame.speed_kmh * 100), time.monotonic()
+        self._take_over()
         if self._speed:
             self.was_active = self.was_active or self.start_attempted
         if self._accepted():
@@ -818,17 +926,52 @@ class Controller:
     def on_drop(self) -> None:
         if self._finished or self._dropped:
             return
+        if self._outlives_drops and (self._silenced or (self.stop_result and self.stop_result.confirmed)):
+            return  # the run is over, and only the app's own disconnecting is left
         self._dropped = True
+        self._end_silence_watch()
+        if self._reconnecting and not self.connected:
+            self._end("the connection dropped during the attempt")
+            return
         self._record("disconnect")
         self._say("The Bluetooth connection dropped.")
-        self._lost("the Bluetooth connection dropped")
+        if self._outlives_drops:
+            self._after_drop()
+        else:
+            self._lost("the Bluetooth connection dropped")
         self._notify()
+
+    def _after_drop(self) -> None:
+        """Nothing more is written here; the owner decides what comes next."""
+        stop_or_motion = self._stop_task or (self.state and self.state.code not in AT_REST)
+        if self.started_in_this_run or stop_or_motion:
+            self._say(CANNOT_STOP)
+        self._end("the Bluetooth connection dropped")
+        self._fall_silent()
+        self._clear_plug_timer()
+        if self.connected:
+            self.on_lost()
+
+    def _fall_silent(self) -> None:
+        """End what is being written or about to be; `_silenced` keeps the rest back."""
+        self.standstill_offered = False
+        self._end_silence_watch()
+        current = asyncio.current_task()
+        for task in (self._poller, self._writing):
+            if task and task is not current:
+                task.cancel()
+        self._notify()
+
+    @property
+    def _silenced(self) -> bool:
+        """Nothing at all is written any more, not even Stop."""
+        return self.standstill_confirmed or self.let_go or (self._dropped and self._outlives_drops)
 
     def _lost(self, reason: str) -> None:
         if self._finished:
             return
         first = self._end(reason)
-        if self.start_attempted:
+        if self.start_attempted and not self._silenced:
             self._begin_stop(time.monotonic())
             if first:
                 self._say(f"Sending Stop: {reason}.")
@@ -876,13 +1019,20 @@ class Controller:
         """The owner says that the belt stands still. Does nothing unless they were just asked."""
         if not self.standstill_offered or pressed_at < self._offered_at or not self._stays_stopping():
             return
-        self.standstill_offered = False
         self.standstill_confirmed = True
         self._record("standstill-confirmed", by="owner")
-        for task in (self._poller, self._writing):
-            if task:
-                task.cancel()
-        self._notify()
+        self._fall_silent()
+
+    def terminal_closed(self, at: float) -> None:
+        """Nobody can press a key any more. This alone stops nothing; see `_follow`."""
+        if self._alone_since is None:
+            self._alone_since = at
+            self._notify()
+
+    def _let_go(self) -> None:
+        self.let_go = True
+        self._record("let-go", after_s=self._let_go_after)
+        self._fall_silent()
 
     def _stays_stopping(self) -> bool:
         return self._accepted() and self.state.code == fitshow.STOPPING
@@ -890,7 +1040,7 @@ class Controller:
     @property
     def _stop_over(self) -> bool:
         """Whether nothing more can come of sending or following Stop."""
-        return self._dropped or self.standstill_confirmed
+        return self._dropped or self._silenced
 
     def _stop_again(self, asked_at: float) -> None:
         """The owner asks once more: at once, but not while Stop is accepted or could still be answered."""
@@ -922,13 +1072,13 @@ class Controller:
             self._press_timer = None
 
     def _begin_stop(self, asked_at: float) -> None:
-        if self._stop_task is None:
+        if self._stop_task is None and not self._silenced:
             self._stop_action(asked_at)
             self._stop_task = asyncio.create_task(self._stop())
 
     def _stop_action(self, asked_at: float) -> None:
         """Have Stop written at once; whatever was reported before does not show that it was accepted."""
-        if self._stop_due or self.standstill_confirmed or (self._stop_task and self._stop_task.done()):
+        if self._stop_due or self._silenced or (self._stop_task and self._stop_task.done()):
             return
         self.standstill_offered = False
         self._stop_asked_at = asked_at
@@ -960,7 +1110,9 @@ class Controller:
 
     def _say_pull_the_plug(self) -> None:
         self._say(PULL_THE_PLUG)
-        self._say(f"{MAY_RESTART}, so the app does not send it. {ENDS_THE_APP}" if self._accepted() else KEEPS_TRYING)
+        ends = ENDS_THE_CONNECTION if self._outlives_drops else ENDS_THE_APP
+        sends = f"{MAY_RESTART}, so the app does not send it." if self._accepted() else KEEPS_TRYING
+        self._say(f"{sends} {ends}")
 
     def _trouble(self, what: str) -> None:
         self.stop_trouble = self.stop_trouble or what
@@ -977,7 +1129,8 @@ class Controller:
         now = self._stop_began_at = time.monotonic()
         self._asked_before_stop = self._asked
         self._stale_answer_due = self._asked_at is not None and now - self._asked_at <= self._poll_interval
-        self._zero_since_accepted, self._rest_since = False, None
+        self._zero_since_accepted = False
+        self._rest_since = self._stopping_since = None
         if self._pressed_at is not None and not self._stop_due:  # a repeat that comes in time for Ctrl-C
             self._stop_asked_at, self._stop_due = self._pressed_at, True
         self._forget_press()
@@ -993,12 +1146,20 @@ class Controller:
                 try:
                     if await self._stop_once():
                         return StopResult(True, f"the treadmill reports: {self.state}, for {self._watch_time:g} s")
+                except _GaveWay:
+                    pass  # silenced meanwhile
                 except Exception as e:  # whatever it was, the belt may still be moving
                     self._say(f"Stop failed: {type(e).__name__}: {e}")
                     await asyncio.sleep(self._retry_delay)
                 if self.standstill_confirmed:
                     return StopResult(
                         False, "You confirmed that the belt stands still. The treadmill itself did not confirm the stop"
+                    )
+                if self.let_go:
+                    return StopResult(
+                        False,
+                        f"The terminal was closed, and the treadmill went on reporting stopping for "
+                        f"{self._let_go_after:g} s. The app let go of it: the stop was not confirmed",
                     )
                 if self._dropped:
                     return StopResult(False, "The connection dropped before Stop was confirmed")
@@ -1072,7 +1233,7 @@ class Controller:
             "The app does not send it again meanwhile, because that could start the belt again."
         )
         while self._accepted() and not self._stop_over:
-            since = self._rest_since
+            since, stopping, alone = self._rest_since, self._stopping_since, self._alone_since
             if self._watching != (since is not None):
                 self._rest_changed(since is not None)
             now = time.monotonic()
@@ -1085,8 +1246,15 @@ class Controller:
                     due = min(due, over)
                 else:
                     self._ask_now()  # only a report from after the watch shows that the rest lasted
+            if stopping is not None and alone is not None:
+                last = max(stopping, alone) + self._let_go_after
+                if now >= last:
+                    self._let_go()
+                    break
+                due = min(due, last)
             await self._until(
                 lambda: self._stop_over or not self._accepted() or self._rest_since != since
+                or self._stopping_since != stopping or self._alone_since != alone
                 or (over is not None and self._state_at >= over),
                 due - now,
             )
@@ -1125,13 +1293,15 @@ class Controller:
         if cancelled:
             raise asyncio.CancelledError
 
-    async def unless_ended(self, work: Awaitable[T]) -> T:
-        """Do `work`, but give it up and raise RunEnded as soon as the run ends."""
+    async def unless_ended(self, work: Awaitable[T], timeout: float | None = None) -> T:
+        """Do `work`, but give it up and raise RunEnded as soon as the run ends, or TimeoutError."""
         task = asyncio.ensure_future(work)
         ended = asyncio.create_task(self._ended.wait())
         try:
-            await asyncio.wait({task, ended}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({task, ended}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
             self.check_running()
+            if not task.done():
+                raise TimeoutError(f"no success within {timeout:g} s")
             return task.result()
         finally:
             ended.cancel()
@@ -1142,17 +1312,22 @@ class Controller:
                 task.exception()  # mark as retrieved
 
     async def finish(self) -> None:
-        """End the run. Stops the belt if start was ever attempted; see `stop_result`."""
+        """End the run. Stops the belt if this run may have started it; see `stop_result`."""
         self._end("the run was left early")
-        if self.start_attempted:
+        if self.start_attempted or self._may_run_from_before():
             self._begin_stop(time.monotonic())
         try:
             await self._wait_for_stop()
         finally:
             self._finished = True
+            self._end_silence_watch()
             if self._poller:
                 self._poller.cancel()
         await self._unwind(self._writing)
+
+    @property
+    def stop_begun(self) -> bool:
+        return self._stop_task is not None
 
     @property
     def stop_result(self) -> StopResult | None:

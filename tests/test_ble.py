@@ -1,6 +1,7 @@
 """The bleak link, with a stand-in client. Nothing here touches Bluetooth."""
 
 import asyncio
+import time
 
 import bleak
 import pytest
@@ -152,6 +153,67 @@ def test_disconnect_callback_reports_a_drop(client):
         return dropped
 
     assert asyncio.run(main())[0] == 1
+
+
+def test_a_run_reconnects_with_a_new_client(client, monkeypatch):
+    """Also after an attempt that connected, but found no services: that one must be let go."""
+    from treadmill import run as runs
+
+    clients, treadmill = [], SimulatedTreadmill(tick=0.01, latency=0.002, as_real=True, reports_set_speed=True)
+    fails = []
+
+    class Shared(FakeClient):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.sim = treadmill
+            clients.append(self)
+
+        async def connect(self):
+            await super().connect()
+            if fails:
+                raise fails.pop()
+
+    monkeypatch.setattr(bleak, "BleakClient", Shared)
+
+    async def main():
+        entries, said = [], []
+        r = runs.Run(
+            BleakLink("ADDR"), 10.0, record=lambda kind, *a, **k: entries.append({"kind": kind, **k}), say=said.append,
+            watch_time=0.05, poll_interval=0.02, learn_interval=0.2, try_timeout=0.2,
+        )
+        running = asyncio.create_task(r.conduct())
+
+        async def until(condition):
+            try:
+                async with asyncio.timeout(5):
+                    while not condition():
+                        await asyncio.sleep(0.001)
+            except TimeoutError:
+                treadmill.drop()  # so that the run can end
+                r.leave()
+                raise AssertionError(said) from None
+
+        await until(lambda: r._ready)
+        r.start()
+        await until(lambda: r.controller.is_running)
+        treadmill.drop()
+        assert r.readings().lost
+        fails.append(TimeoutError())
+        r.reconnect()
+        await until(lambda: any("it took too long" in t or "TimeoutError." in t for t in said))
+        assert clients[1].disconnected and clients[1].writes == []
+        r.reconnect()
+        await until(lambda: any("The belt is moving" in t for t in said) and r._ready)
+        r.faster()
+        await until(lambda: any("took over" in t and "1.8" in t for t in said))
+        r.stop(time.monotonic())
+        assert await running == 0
+        assert len(clients) == 3 and [w[1] for w in clients[2].writes if w[1] not in QUESTIONS] == [
+            bytes.fromhex("02 53 02 0b 00 5a 03"), STOP
+        ]
+        assert [e["kind"] for e in entries].count("disconnect") == 1
+
+    asyncio.run(main())
 
 
 def test_connect_failure_is_reported(client, monkeypatch, tmp_path, capsys):

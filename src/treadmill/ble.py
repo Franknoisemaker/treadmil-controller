@@ -9,7 +9,10 @@ from treadmill.gatt import Char, Service, read_services
 
 
 class BleakLink:
-    """For the belt test: writes to FitShow's `fff2`, listens there and on FTMS."""
+    """For belt tests and runs: writes to FitShow's `fff2`, listens there and on FTMS.
+
+    `connect` may be called again after `close`; each time begins with a new client.
+    """
 
     simulated = False
 
@@ -24,9 +27,12 @@ class BleakLink:
         from bleak import BleakClient
 
         self._on_drop = on_drop
-        self._client = BleakClient(self.address, disconnected_callback=lambda _client: on_drop())
-        await self._client.connect()
-        self.services = read_services(self._client.services)
+        client = self._client = BleakClient(self.address, disconnected_callback=lambda _client: on_drop())
+        await client.connect()
+        if client is not self._client:  # given up, but it went on connecting, and there is a newer one
+            await client.disconnect()
+            raise ConnectionError("this attempt was given up")
+        self.services = read_services(client.services)
         self._channels, _ = ftms.find_channels(self.services)
         if fitshow_channels := fitshow.find_channels(self.services):
             self._channels[fitshow.WRITE], self._channels[fitshow.NOTIFY] = fitshow_channels

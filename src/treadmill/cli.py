@@ -47,24 +47,30 @@ Know this before you go on:
   - The app cannot notice a belt that runs too fast. The speed it shows is only the
     one the treadmill says it is set to. The belt's real speed was measured only at
     its slowest, {slowest} km/h.
-  - If Bluetooth drops, the belt runs on, and only the plug stops it.
+  - If Bluetooth drops, the belt runs on, and only the plug stops it{reconnect}.
   - Stop during the start countdown has never been tried on this treadmill. No
     official document says what the commands do, so Stop may not work.
 {stop} asks for Stop at any time. If the belt does not stop, or moves when it should
-not, pull the plug. That also ends the app."""
+not, pull the plug. {plug}"""
 SAFETY_CONDITIONS = _CONDITIONS.format(
     slowest=ftms.MIN_KMH,
     stop="Ctrl-C",
+    reconnect="",
+    plug="That also ends the app.",
     speed=f"The speed is {ftms.MIN_KMH} km/h, unless Stop from this app has already worked once.",
 )
 LONG_SAFETY_CONDITIONS = _CONDITIONS.format(
     slowest=ftms.MIN_KMH,
     stop="Ctrl-C",
+    reconnect="",
+    plug="That also ends the app.",
     speed=f"You ran the short belt test first, at {ftms.MIN_KMH} km/h, and its Stop worked.",
 )
 RUN_SAFETY_CONDITIONS = _CONDITIONS.format(
     slowest=ftms.MIN_KMH,
     stop="Space or Ctrl-C",
+    reconnect=",\n    unless the app can connect again. It tries only when you press r",
+    plug="That also drops the\nconnection; Ctrl-C then leaves the app.",
     speed=f"You ran the short belt test first, at {ftms.MIN_KMH} km/h, and its Stop worked.",
 )
 STATUS_CONFIRMATION = "the belt is clear"
@@ -95,6 +101,8 @@ SIMULATED = {
     "stop-restarts": {"countdown": 3, "reports_set_speed": True, "stopping": 2, "restarts_on_repeat": True},
     # As it did on 2026-12-31: it accepts Stop, but never says that the belt has stopped.
     "stays-stopping": {**LIKE_REAL, "stopping": NEVER},
+    # The connection drops once while the belt runs, and the first attempt to reconnect fails.
+    "link-drops": {**LIKE_REAL, "drops_after": 10, "refuses_after_drop": 1},
 }
 # With a factor, the speed must not simply be reported as the one it was set to.
 _NOT_FOR_TOO_FAST = {"reports_set_speed": False}
@@ -448,8 +456,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--simulate",
         choices=simulations,
         help="a simulated treadmill that drops speeds during a start countdown, ignores them, "
-        "gives no clear speed unit, runs too fast, starts again when Stop is repeated, or stays on "
-        "\"stopping\" after Stop",
+        "gives no clear speed unit, runs too fast, starts again when Stop is repeated, stays on "
+        "\"stopping\" after Stop, or loses the connection (which ends a belt test)",
     )
     p_belt.add_argument("--recordings", type=Path, default=Path("recordings"), help="folder for the recording")
     p_belt.add_argument("--real", action="store_true", help="move the REAL belt, after a typed confirmation")

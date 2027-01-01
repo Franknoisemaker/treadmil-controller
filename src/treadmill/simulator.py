@@ -65,6 +65,8 @@ class SimulatedTreadmill:
         speed_factor: float = 1.0,  # how much faster than asked the belt runs
         slows_by: int = 200,  # 0.01 mph per tick
         as_real: bool = False,  # answers, frames and dropped speeds as in the recordings; idle after one Stop
+        drops_after: int = 0,  # ticks from running until the connection drops, once; 0: never
+        refuses_after_drop: int = 0,  # how many connects fail after that drop
     ) -> None:
         self.tick, self.latency = tick, latency
         self.range_answer = range_answer
@@ -78,6 +80,8 @@ class SimulatedTreadmill:
         self.moves_after_stop = moves_after_stop
         self.ignores_speed, self.speed_factor, self.slows_by = ignores_speed, speed_factor, slows_by
         self.as_real = as_real
+        self.drops_after, self.refuses_after_drop = drops_after, refuses_after_drop
+        self.refuses = 0  # how many of the next connects fail
         self._briefly: int | None = None  # a speed sent during the countdown: reported once, then dropped
         self.services = [
             Service(full_uuid(s), tuple(Char(full_uuid(u), p) for u, p in chars.items() if u not in missing))
@@ -100,7 +104,8 @@ class SimulatedTreadmill:
         self._restart_in = 0
         self._subscribers: dict[str, Callable[[bytes], None]] = {}
         self._on_drop: Callable[[], None] = lambda: None
-        self._ticker: asyncio.Task | None = None
+        self._ticker: asyncio.Task | None = None  # goes on without a connection, as the real belt does
+        self._connection = 0  # counts them, so that nothing is delivered to a later one
 
     @property
     def commands(self) -> list[bytes]:
@@ -108,19 +113,33 @@ class SimulatedTreadmill:
         return [w for w in self.writes if w not in fitshow.QUESTIONS]
 
     async def connect(self, on_drop: Callable[[], None]) -> None:
+        if self.refuses > 0:
+            self.refuses -= 1
+            raise ConnectionError("simulated: the treadmill cannot be reached")
         self._on_drop = on_drop
+        self._subscribers.clear()
+        self._connection += 1
         self.connected = True
-        self._ticker = asyncio.create_task(self._run())
+        if self._ticker is None or self._ticker.done():
+            self._ticker = asyncio.create_task(self._run())
 
     async def subscribe(self, channel: str, on_data: Callable[[bytes], None]) -> None:
         self._subscribers[channel] = on_data
         if channel == ftms.TRAINING_STATUS:
-            self.send(channel, b"\x00\x01")
+            self.send(channel, self._training_status())
+
+    def _training_status(self) -> bytes:
+        if self._connection > 1:
+            if self.counting:
+                return b"\x00\x0e"
+            if self.running and not self._hides_restart:
+                return b"\x00\x0d"
+            if self._ends_in:
+                return b"\x00\x0f"
+        return b"\x00\x01"
 
     async def close(self) -> None:
         self.connected = False
-        if self._ticker:
-            self._ticker.cancel()
 
     def drop(self) -> None:
         if self.connected:
@@ -130,6 +149,13 @@ class SimulatedTreadmill:
     def send(self, channel: str, data: bytes) -> None:
         if self.connected and channel in self._subscribers:
             self._subscribers[channel](data)
+
+    def _send_later(self, channel: str, data: bytes) -> None:
+        def deliver(connection: int = self._connection) -> None:
+            if connection == self._connection:
+                self.send(channel, data)
+
+        asyncio.get_running_loop().call_later(self.latency, deliver)
 
     async def write(self, data: bytes) -> None:
         self.writes.append(data)
@@ -146,7 +172,7 @@ class SimulatedTreadmill:
             await asyncio.Event().wait()
         answer = self._answer_to(data)
         if answer is not None and key not in self.silent:
-            asyncio.get_running_loop().call_later(self.latency, self.send, fitshow.NOTIFY, answer)
+            self._send_later(fitshow.NOTIFY, answer)
 
     def _answer_to(self, data: bytes) -> bytes | None:
         """Obey a frame; returns the answer to it."""
@@ -235,11 +261,10 @@ class SimulatedTreadmill:
         self._announce(b"\x04", b"\x00\x0d")
 
     def _announce(self, machine: bytes | None, training: bytes | None = None) -> None:
-        loop = asyncio.get_running_loop()
         if machine:
-            loop.call_later(self.latency, self.send, ftms.MACHINE_STATUS, machine)
+            self._send_later(ftms.MACHINE_STATUS, machine)
         if training:
-            loop.call_later(self.latency, self.send, ftms.TRAINING_STATUS, training)
+            self._send_later(ftms.TRAINING_STATUS, training)
 
     async def _run(self) -> None:
         while True:
@@ -256,6 +281,11 @@ class SimulatedTreadmill:
                     self.distance += self.speed * METRES_PER_TICK
             if "speed" not in self.quiet:
                 self.send(ftms.DATA, self.data_frame())
+            if self.running and self.drops_after:
+                self.drops_after -= 1
+                if not self.drops_after:
+                    self.refuses = self.refuses_after_drop
+                    self.drop()
             if self.counting:
                 self.counting -= 1
                 if not self.counting:

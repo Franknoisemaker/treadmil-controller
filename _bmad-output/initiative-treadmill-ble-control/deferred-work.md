@@ -69,3 +69,11 @@ source_spec: `tickets/epic-drive-the-treadmill/tickets/story-the-owner-controls-
 severity: medium
 reason: After SIGHUP or the end of input nobody can press the standstill key, and Stop is followed until the connection drops. The process keeps the Bluetooth connection (the treadmill accepts only one) and keeps the Mac awake until the plug is pulled or the process is killed with SIGKILL. The endless wait is from 2.7; ending without a confirmation needs a decision by the owner.
 status: open
+
+### DW-10: An "idle" answer that left the treadmill just before Start can arrive after the first speed report, and the app then stops the run by itself.
+origin: spec-deferred 1f13ffae9c1a
+location: src/treadmill/control.py, Controller._on_state and _on_speed
+source_spec: `tickets/epic-drive-the-treadmill/tickets/story-the-owner-reconnects-after-the-link-drops-plan.md`
+severity: medium
+reason: `_on_speed` sets `was_active` at the first set speed above 0 after start; a late "idle" on fff1 then counts in `_on_state` as the treadmill having ended the run, and Stop is sent. The implementer reproduced it on the baseline commit, so it is older than this change. It fails on the safe side, but ends a run that was fine, and can rarely fail a test. This story may not change the existing automatic Stops.
+status: open

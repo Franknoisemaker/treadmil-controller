@@ -354,6 +354,13 @@ def test_missing_state_channels_are_no_obstacle(tmp_path):
     assert rehearse(tmp_path, missing={"2ad3", "2ada"})[0] == 0
 
 
+def test_a_simulated_drop_ends_a_belt_test(tmp_path, capsys):
+    code, sim, entries = rehearse(tmp_path, hold=30, running=15, **cli.SIMULATED["link-drops"])
+    out = capsys.readouterr().out
+    assert code == 1 and "connection dropped" in out and session.PULL_THE_PLUG in out and "reconnect" not in out
+    assert [e["kind"] for e in entries].count("disconnect") == 1 and sim._connection == 1
+
+
 def test_losing_the_treadmill_during_the_hold(tmp_path, capsys):
     class Fails(SimulatedTreadmill):
         def data_frame(self):

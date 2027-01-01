@@ -302,6 +302,11 @@ def test_controller_refuses_a_bad_cap(cap):
         Controller(SimulatedTreadmill(), cap)
 
 
+def test_silence_and_letting_go_have_the_approved_times():
+    c = Controller(SimulatedTreadmill())
+    assert (c._silent_after, c._let_go_after) == (5.0, 60.0)
+
+
 def test_the_approved_limits_are_the_defaults():
     c = Controller(SimulatedTreadmill())
     assert (c._plug_interval, c._watch_time, c._too_fast_time) == (5, 10, 3)
@@ -1668,6 +1673,99 @@ async def test_a_drop_is_recorded_once(r):
     assert [e["kind"] for e in r.entries].count("disconnect") == 1
 
 
+# --- a silent link ---
+
+
+@scenario(base={**FAST, "fresh_for": 60}, timeouts={"silent_after": 0.15})
+async def test_a_silent_link_is_told_once_and_stop_still_works(r):
+    await r.moving()
+    r.c.connection_works()
+    await asyncio.sleep(0.3)
+    assert not r.c.silent  # a report every 0.01 s
+    r.sim.quiet |= {"state", "speed"}
+    await r.until(lambda: r.c.silent)
+    await asyncio.sleep(0.3)
+    assert sum("no longer hears" in t for t in r.said) == 1
+    r.sim.quiet.clear()
+    await r.until(lambda: not r.c.silent)
+    assert any("hears from the treadmill again" in t for t in r.said)
+    r.sim.quiet |= {"state", "speed"}
+    await r.until(lambda: r.c.silent)  # again
+    r.c.owner_stop(time.monotonic())
+    await r.until(lambda: STOP in r.sim.writes)
+    r.sim.quiet.clear()
+    kinds = [e["kind"] for e in r.entries if e["kind"] in ("silent", "heard-again")]
+    assert kinds == ["silent", "heard-again", "silent"]
+
+
+# --- a closed terminal ---
+
+
+LETS_GO = dict(stopping=float("inf"), timeouts={"let_go_after": 0.3, "plug_interval": 0.1})
+
+
+@pytest.mark.parametrize("closed_first", [True, False])
+def test_with_nobody_there_it_lets_go_of_stopping(closed_first):
+    @scenario(**LETS_GO)
+    async def body(r):
+        await r.moving()
+        if closed_first:
+            r.c.terminal_closed(time.monotonic())
+        r.c.request_stop()
+        await r.until(r.c._accepted)
+        if not closed_first:
+            await asyncio.sleep(0.5)
+            assert not r.c.let_go  # somebody is there
+        began = time.monotonic()
+        r.c.terminal_closed(time.monotonic())
+        await r.until(lambda: r.c.let_go)
+        assert 0.25 < time.monotonic() - began < 1
+        n = len(r.sim.writes)
+        r.c.owner_stop(time.monotonic())
+        r.sim.send("2ada", b"\x04")
+        await r.c.finish()
+        await asyncio.sleep(0.05)
+        assert len(r.sim.writes) == n and len(r.stops()) == 1
+        assert not r.c.stop_result.confirmed and "not confirmed" in r.c.stop_result.detail
+
+    body()
+
+
+@scenario(**LETS_GO)
+async def test_a_rest_meanwhile_is_followed(r):
+    await r.moving()
+    r.c.terminal_closed(time.monotonic())
+    r.c.request_stop()
+    await r.until(r.c._accepted)
+    await asyncio.sleep(0.1)
+    r.sim._end()
+    await r.c.finish()
+    assert r.c.stop_result.confirmed and not r.c.let_go
+
+
+@scenario(**LETS_GO)
+async def test_the_time_begins_again_after_a_break(r):
+    await r.moving()
+    r.c.terminal_closed(time.monotonic())
+    r.c.request_stop()
+    await r.until(r.c._accepted)
+    await asyncio.sleep(0.2)
+    r.sim.send("fff1", status(0x00))
+    began = time.monotonic()
+    await r.until(lambda: r.c.let_go)
+    assert time.monotonic() - began > 0.28
+
+
+@scenario(ignores_stop=999, timeouts={"let_go_after": 0.05, "stop_try_timeout": 0.02})
+async def test_it_does_not_let_go_while_stop_is_not_accepted(r):
+    await r.moving()
+    r.c.terminal_closed(time.monotonic())
+    r.c.request_stop()
+    await asyncio.sleep(0.3)
+    assert not r.c.let_go and len(r.stops()) > 3
+    r.sim.ignores_stop = 0
+
+
 # --- treadmills that drop or ignore speeds ---
 
 
@@ -1858,3 +1956,31 @@ def test_it_can_stay_on_stopping():
         assert sent.count(("2ad3", b"\x00\x01")) == 1  # only the one on subscribing
 
     drive(body, **cli.SIMULATED["stays-stopping"])
+
+
+def test_the_simulated_belt_runs_on_without_a_connection():
+    async def main():
+        sim = SimulatedTreadmill(tick=0.01, latency=0.03, **{**cli.LIKE_REAL, "drops_after": 5, "refuses_after_drop": 1})
+        drops, old, new = [], [], []
+        await sim.connect(lambda: drops.append(1))
+        await sim.subscribe("fff1", old.append)
+        ticker = sim._ticker
+        await sim.write(START)
+        while not drops:
+            await sim.write(STATUS_QUESTION)
+            await asyncio.sleep(0.001)
+        await sim.close()
+        with pytest.raises(ConnectionError):
+            await sim.connect(lambda: None)
+        n, elapsed = len(old), sim.elapsed
+        await sim.connect(lambda: drops.append(2))
+        await sim.subscribe("fff1", new.append)
+        await asyncio.sleep(0.1)
+        assert sim._ticker is ticker and sim.running and sim.elapsed > elapsed
+        assert new == [] and len(old) == n  # the answers still on their way at the drop
+        assert drops == [1]
+        await sim.write(STATUS_QUESTION)
+        await asyncio.sleep(0.05)
+        assert [fitshow.read_state(d).code for d in new] == [fitshow.RUNNING]
+
+    asyncio.run(main())

@@ -20,10 +20,10 @@ from treadmill.recording import BackgroundWriter
 from treadmill.run import Readings, Run
 from treadmill.session import STOP_KEY, OnKey
 
-START_KEY, FASTER_KEY, SLOWER_KEY = "s", "u", "d"
+START_KEY, FASTER_KEY, SLOWER_KEY, RECONNECT_KEY = "s", "u", "d", "r"
 KEYS = f"{START_KEY} start, {FASTER_KEY} faster, {SLOWER_KEY} slower, Space STOP"
 _OTHER_KEYS = f"{FASTER_KEY} faster {SLOWER_KEY} slower {START_KEY} start"  # may be cut at the end
-_LETTERS = {START_KEY, FASTER_KEY, SLOWER_KEY, STANDSTILL_KEY}
+_LETTERS = {START_KEY, FASTER_KEY, SLOWER_KEY, STANDSTILL_KEY, RECONNECT_KEY}
 _NO_BREAK_SPACE = b"\xc2\xa0"  # Option+Space on a Mac
 
 
@@ -196,6 +196,7 @@ class Screen:
 
 
 def status_line(r: Readings) -> str:
+    """What matters most comes first, because the line is cut at the window's width."""
     parts = [r.state]
     parts.append("no speed yet" if r.set_kmh is None else f"set to {r.set_kmh:.1f} km/h")
     if r.elapsed_s is not None:
@@ -204,6 +205,11 @@ def status_line(r: Readings) -> str:
         parts.append(f"{r.distance_m} m")
     if r.waiting_kmh is not None:
         parts.append(f"{r.waiting_kmh:.1f} waits")
+    if r.lost:
+        how = "reconnecting ..." if r.reconnecting else f"{RECONNECT_KEY} reconnect"
+        return " | ".join(["NOT CONNECTED", how, "Ctrl-C leave", f"OLD: {parts[0]}", *parts[1:]])
+    if r.silent:
+        parts = ["NO DATA", f"OLD: {parts[0]}", *parts[1:]]
     if r.can_confirm:
         return " | ".join([f"{STANDSTILL_KEY} = the belt stands still", *parts])
     return " | ".join(["Space STOP", *parts, _OTHER_KEYS])
@@ -220,7 +226,8 @@ def run(link: Link, *, cap: float, recordings: Path, simulate: str | None = None
             say(Status(status_line(the_run.readings())))
 
         the_run = Run(link, cap, record=record, say=say, on_change=show, **timeouts)
-        actions = {START_KEY: the_run.start, FASTER_KEY: the_run.faster, SLOWER_KEY: the_run.slower}
+        actions = {START_KEY: the_run.start, FASTER_KEY: the_run.faster, SLOWER_KEY: the_run.slower,
+                   RECONNECT_KEY: the_run.reconnect}
 
         def on_key(key: str) -> None:
             actions[key]()
@@ -229,7 +236,7 @@ def run(link: Link, *, cap: float, recordings: Path, simulate: str | None = None
         try:
             return await the_run.conduct(Keyboard, on_key)
         finally:
-            the_run.controller.on_change = lambda: None
+            the_run.on_change = lambda: None
             say(Status(""))
 
     return session.launch(
@@ -238,6 +245,7 @@ def run(link: Link, *, cap: float, recordings: Path, simulate: str | None = None
         intro=[
             f"Keys: {KEYS}. Ctrl-C stops too. Stop ends the run.",
             f"Each {FASTER_KEY} or {SLOWER_KEY} changes the speed by 0.2 km/h, from 1.6 up to the cap of {cap:g} km/h.",
+            f"If the connection drops: {RECONNECT_KEY} reconnects, Ctrl-C leaves. Meanwhile the app cannot stop the belt.",
             "The speed shown is the one the treadmill is set to, not what the belt does.",
         ],
         about={"command": "run", "cap_kmh": cap, **({"simulate": simulate} if simulate else {})},

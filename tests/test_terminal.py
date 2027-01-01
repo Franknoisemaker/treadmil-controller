@@ -28,7 +28,7 @@ START = "02 53 01 00 00 00 00 00 00 00 00 52 03"
 
 @pytest.mark.parametrize(
     "data, keys",
-    [(b"s", "s"), (b"SuUdDyY", "sudy"), (b"x1\r\n\t\x00\x7f", ""), (b" ", " "),
+    [(b"s", "s"), (b"SuUdDyYrR", "sudyr"), (b"x1\r\n\t\x00\x7f", ""), (b" ", " "),
      (b"\x1b[A\x1b[B\x1bOS\x1b[1;2S", ""), (b"\x1b[115;5u", ""), (b"\x1bs\x1bu\x1bd\x1by", ""),
      (b"\x1b[As", "s"), (b"\x1b]0;study\x07u", "u"), (b"\x1bPsuds\x1b\\d", "d"),
      (b"\x1b[ ", " "), (b"\x1b ", " "), (b"s u", " "), (b"\xc2\xa0", " "),
@@ -146,6 +146,16 @@ def test_status_line():
     assert status_line(Readings("stopping", 1.6, 1, 0, None, True)).startswith("y = the belt stands still | stopping")
 
 
+def test_status_line_with_old_readings():
+    r = dict(state="running", set_kmh=3.2, elapsed_s=75, distance_m=12, waiting_kmh=None, can_confirm=False)
+    line = status_line(Readings(**r, lost=True))
+    assert line == "NOT CONNECTED | r reconnect | Ctrl-C leave | OLD: running | set to 3.2 km/h | 1:15 | 12 m"
+    assert "set to 3.2 km/h" in line[:79]  # what an 80-column window shows
+    line = status_line(Readings(**r, lost=True, reconnecting=True))
+    assert line.startswith("NOT CONNECTED | reconnecting ... | Ctrl-C leave | OLD: running")
+    assert status_line(Readings(**r, silent=True)).startswith("Space STOP | NO DATA | OLD: running | set to 3.2")
+
+
 # --- the command ---
 
 
@@ -159,7 +169,7 @@ import bleak
 def refuse(*a, **k): raise AssertionError("real Bluetooth")
 bleak.BleakClient.__init__ = bleak.BleakScanner.__init__ = refuse
 session.keep_awake = lambda say: contextlib.nullcontext()
-fast = dict(poll_interval=0.05, watch_time=0.3, plug_interval=1.0, try_timeout=0.5)
+fast = dict(poll_interval=0.05, watch_time=0.3, plug_interval=1.0, try_timeout=0.5, let_go_after=1.5)
 terminal.run = functools.partial(terminal.run, **fast)
 belt_test.run = functools.partial(belt_test.run, **fast)
 cli.SimulatedTreadmill = functools.partial(SimulatedTreadmill, tick=0.1)
@@ -283,6 +293,59 @@ def test_every_way_out_stops_the_belt(tmp_path, how):
     assert stop["since_stop_ms"] < 500 and app.entries()[-1]["stop_confirmed"] is True
 
 
+def test_a_drop_a_failed_and_a_working_reconnect_by_keys(tmp_path):
+    app = App(tmp_path, "run", "--simulate", "link-drops").until("Ready").press("s").until("reports running")
+    app.press("u").until("took over 1.8 km/h")
+    app.until("PULL THE POWER PLUG").until("CONNECTION LOST").until("NOT CONNECTED | r reconnect | Ctrl-C leave | OLD: ")
+    app.press("u").until("it is not remembered").press(" ").until("Stop cannot be sent")
+    app.press("r").until("Could not reconnect").until("no other app").until("NOT CONNECTED | r reconnect")
+    time.sleep(0.2)
+    app.press("r").until("Connected again").until("The belt is moving. The treadmill is set to 1.8 km/h")
+    app.until("Space STOP | running")
+    app.press("u").until("took over 2.0 km/h").press(" ")
+    assert app.exit() == 0
+    assert app.commands() == [START, speed(11), speed(12), STOP]
+    entries = app.entries()
+    kinds = [(e["kind"], e.get("connected")) for e in entries if e["kind"] in ("disconnect", "reconnect", "reconnect-result")]
+    assert kinds == [("disconnect", None), ("reconnect", None), ("reconnect-result", False), ("reconnect", None),
+                     ("reconnect-result", True)]
+    assert entries[0]["simulate"] == "link-drops" and entries[-1]["stop_confirmed"] is True
+
+
+@pytest.mark.parametrize("how", ["ctrl-c", "hangup", "terminate", "closed"])
+def test_every_way_out_works_without_a_connection(tmp_path, how):
+    app = App(tmp_path, "run", "--simulate", "link-drops").until("Ready").press("s").until("NOT CONNECTED")
+    if how == "ctrl-c":
+        app.press("\x03")
+    elif how == "closed":
+        os.close(app.fd)
+    else:
+        os.kill(app.pid, signal.SIGHUP if how == "hangup" else signal.SIGTERM)
+    assert app.exit(reading=how != "closed") == (120 if how == "closed" else 1)
+    assert app.commands() == [START]
+    end = app.entries()[-1]
+    assert end["exit"] == 1 and end["stop"] == "not sent" and "you left" in end["outcome"]
+    assert how == "closed" or "PULL THE POWER PLUG NOW" in app.out.decode()
+
+
+@pytest.mark.parametrize("argv, start", [
+    (["run"], lambda app: app.until("Ready").press("s").until("reports running")),
+    (["belt-test"], lambda app: app.until("Holding for")),
+])
+def test_a_closed_terminal_does_not_keep_the_app_running(tmp_path, argv, start):
+    app = App(tmp_path, *argv, "--simulate", "stays-stopping")
+    start(app)
+    os.close(app.fd)
+    assert app.exit(reading=False) == 120
+    entries = app.entries()
+    assert app.commands().count(STOP) == 1
+    at = next(i for i, e in enumerate(entries) if e["kind"] == "let-go")
+    assert not any(e["kind"] in ("command", "question") for e in entries[at:])
+    end = entries[-1]
+    assert end["kind"] == "end" and end["stop_confirmed"] is False and end["stop_confirmed_by"] is None
+    assert "not confirmed" in end["stop"]
+
+
 def test_stop_key_during_the_countdown(tmp_path):
     app = App(tmp_path, "run", "--simulate", "countdown").until("Ready").press("s").until("start countdown").press("u")
     app.until("1.8 km/h waits")
@@ -360,7 +423,7 @@ def test_a_real_run_needs_the_typed_confirmation(seen, monkeypatch, capsys, answ
     assert cli.main(["run", "--real", "--name", "LJJ-071B9F"]) == (0 if goes_on else 1)
     out = capsys.readouterr().out
     assert "THIS WILL MOVE THE REAL BELT" in out and "Space or Ctrl-C asks for Stop" in out
-    assert "its Stop worked" in out and "up to the cap of 10 km/h" in out and "does not start the belt before" in out and "pause" not in out
+    assert "its Stop worked" in out and "up to the cap of 10 km/h" in out and "tries only when you press r" in out and "does not start the belt before" in out and "pause" not in out
     assert bool(links) == bool(seen) == goes_on
 
 

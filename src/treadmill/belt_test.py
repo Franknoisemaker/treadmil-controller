@@ -103,7 +103,7 @@ async def run_test(
         controller.request_stop(reason="the test is complete")
 
     return await session.conduct(
-        link, controller, drive, session.BELT_TEST, record=record, say=say, keyboard=keyboard
+        link, session.OneConnection(controller, drive), session.BELT_TEST, record=record, say=say, keyboard=keyboard
     )
 
 

@@ -49,6 +49,7 @@ UUIDs there.
 ```sh
 uv run treadmill run                            # on a simulated treadmill that behaves as the real one did
 uv run treadmill run --simulate stays-stopping  # one that never confirms Stop; see the belt test for the others
+uv run treadmill run --simulate link-drops      # one whose connection drops about 10 s after it runs
 uv run treadmill run --real                     # MOVES THE REAL BELT, after a typed confirmation
 ```
 
@@ -56,10 +57,11 @@ It needs an interactive terminal. Each action is one key, without Enter; capital
 
 | Key | What it does |
 |---|---|
-| `s` | start; only sent to a treadmill that reports idle or ended, and only once in a run |
+| `s` | start; only sent to a treadmill that reports idle or ended, and only once (after a reconnect to a treadmill at rest, once more) |
 | `u`, `d` | faster, slower: 0.2 km/h for each press, from 1.6 km/h up to the cap. A key held down counts as one press, or two, unless the Mac's key repeat is set slower than usual |
 | **Space** | **Stop**, at once and ahead of everything. It also ends the run |
 | `y` | "the belt stands still"; only when the app asks, see below |
+| `r` | reconnect, after the connection dropped; one press is one attempt, see below |
 
 Ctrl-C stops too, and so do Ctrl-Z, a kill and closing the terminal. Any other key does nothing.
 To go again after a Stop, begin a new run. There is no pause: the treadmill ignores that command.
@@ -76,8 +78,9 @@ does), the time and the distance. The real treadmill has always reported a dista
 - **Stop before start** is sent as well, because the belt may still run from an earlier connection.
   While the app is still connecting, Stop only ends the app. If the treadmill still reports
   "stopping" from an earlier run, this Stop could start the belt again; the app says so. Pull the
-  power plug instead: the app then ends without sending Stop.
-- Stop is repeated and confirmed as in the belt test below, and the app ends for the same reasons.
+  power plug instead: the connection then drops, and Ctrl-C leaves without sending Stop.
+- Stop is repeated and confirmed as in the belt test below, and the app stops the belt for the same
+  reasons, except that a dropped connection does not end a run.
   A speed counts as too high only when it is more than 0.3 km/h above both the new speed and the
   last one the treadmill took over, until it takes over the new one.
 
@@ -86,18 +89,56 @@ that the stop is not confirmed, and to pull the power plug if the belt moves. Lo
 if it stands still, press `y`. The app then ends without sending anything more, because another
 Stop could start the belt again. The recording says that you confirmed the stop, not the
 treadmill, and the exit code is 1. This works in the belt tests too, when they run at a terminal.
-If you closed the terminal, nobody can press `y`: the app then runs on in the background, keeps the
-Bluetooth connection and keeps the Mac awake until you pull the plug or end it with `kill -9`.
+If you closed the terminal, nobody can press `y`: once the treadmill has accepted Stop and then
+reported "stopping" for a minute without a break, the app ends by itself. It sends nothing more,
+disconnects, and the recording says that the stop was not confirmed. This holds for belt tests too.
+
+**When the connection drops**, the app says so at once. The belt runs on, and **the app can no
+longer stop it: if it is moving and should not, pull the power plug.** The bottom line begins with
+`NOT CONNECTED`, and the speed and state in it are marked `OLD`. Whatever was waiting or not yet
+confirmed is cancelled and never sent later, and keys other than these do nothing but say why:
+
+- `r` tries to reconnect, once, for up to 30 seconds. If that fails, the app says why and what to
+  check: the treadmill switched on, in range, and no other app connected to it. It does not retry by
+  itself; press `r` again.
+- **Ctrl-C** (or a kill, or closing the terminal) leaves the app. Nothing is sent, and the exit code is 1.
+- Space cannot stop the belt now. The app says so, stays, and does not remember it.
+
+Once connected again, Space works at once. If the belt still runs from this run's start, the app
+says at which set speed, and `u`, `d` and Space work as before, without a new start; the next press
+counts from that speed. The app itself sends no command because of the reconnect. If a Stop was
+not confirmed before the drop, it says so and leaves it to you to press Space again. If the
+treadmill is at rest, `s` can start it again.
+
+**When nothing is heard from the treadmill for 5 seconds** although the connection has not dropped,
+the app warns once and marks the readings `OLD`. Stop is still sent. On a belt that this run
+started, the app has by then already sent Stop itself, because the speed was no longer reported.
+The exception is after a reconnect: until the app has seen the belt run since then, it sends no Stop
+by itself, and you have to press Space.
 
 **The Mac stays awake** from connecting to the end of a run or belt test, through macOS's
 `caffeinate`. If that cannot run, the app warns and goes on. Closing the lid still puts a
 MacBook to sleep.
 
 **Exit code**: 0 when the treadmill confirmed your Stop in time, nothing went wrong and the
-recording is complete; otherwise 1. After the terminal was closed it is 120, whatever happened: see
+recording is complete; otherwise 1. That can be 0 after a drop too, if you reconnected and your last
+Stop was confirmed; it is 1 if you left while not connected, or if an earlier Stop was not confirmed
+before a drop. After the terminal was closed it is 120, whatever happened: see
 the recording's last line.
 
-The recording is `recordings/run-….jsonl`, in the same format as the belt test's. For each speed
+The recording is `recordings/run-….jsonl`, in the same format as the belt test's. It covers all
+connections of the run. These lines are about the connection, each with its time:
+
+| `kind` | What happened |
+|---|---|
+| `disconnect` | the connection dropped. When you end the run there is none |
+| `reconnect` | you asked to reconnect; `attempt` counts them |
+| `reconnect-result` | how that `attempt` ended: `connected`, and the `reason` of a failure |
+| `taken-over` | after a reconnect, the belt still ran from this run's start; `state` and `set_kmh` |
+| `silent`, `heard-again` | no data for 5 seconds, and the first after that |
+| `let-go` | the app gave up waiting on "stopping", because the terminal was closed |
+
+The last line, `end`, holds the readings of the last connection that worked. For each speed
 command, `treadmill.recording.speed_changes` tells whether the treadmill reported that speed
 within 5 seconds and kept it until the next command.
 
@@ -167,8 +208,8 @@ check that it really stands still.
 and repeats that every 5 seconds. It says so at once when the treadmill reports a new start
 after it had accepted Stop, or stops reporting its state for more than 3 seconds; it then also
 sends Stop again, and the exit code is 1 even if that Stop is confirmed. Pulling the plug also
-ends the app, because the connection drops. The only other way out is the `y` key, when the
-treadmill accepted Stop but stays on "stopping" (see [A run](#a-run)).
+ends the belt test, because the connection drops. The only other ways out are for a treadmill that
+accepted Stop but stays on "stopping": the `y` key, or a closed terminal (see [A run](#a-run)).
 
 The exit code is 0 only when Stop was confirmed in time, nothing went wrong and the recording
 is complete. It is 1 when the test ran to its end but the treadmill never reported a
@@ -200,6 +241,7 @@ instead.
 | `too-fast` | the treadmill reports a speed 60% too high and is stopped, exit code 1 |
 | `stop-restarts` | as the real one on 2026-12-30: a 3 s countdown, the set speed reported as the speed, and a new start if Stop is repeated while it is stopping |
 | `stays-stopping` | as the real one on 2026-12-31: Stop is accepted, but the state stays "stopping" |
+| `link-drops` | the connection drops once, about 10 s after the belt runs, and the first attempt to reconnect fails. The belt runs on meanwhile. A belt test ends there, with exit code 1 |
 
 With `--simulate`, the recording's first line names the choice, as `"simulate": "countdown"`.
 
@@ -245,7 +287,7 @@ test first, and keep the plug within reach: **Stop may not work**.
 - The longer test changes the speed by itself: stay off the belt until it says it is complete.
 - The app cannot notice a belt that runs too fast. The belt's real speed was measured only at the
   slowest one.
-- If Bluetooth drops, the belt runs on, and only the plug stops it.
+- If Bluetooth drops, the belt runs on, and only the plug stops it. A belt test does not reconnect.
 
 ## FitShow status check
 
