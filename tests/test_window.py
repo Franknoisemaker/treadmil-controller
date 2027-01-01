@@ -23,15 +23,17 @@ from PySide6.QtGui import QKeyEvent, QMouseEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
-from test_panel import FAST, LIKELY, OTHER, Driven, NotSimulated, Real, commands, recordings, speed, whole_run  # noqa: E402
-from test_workout import the_csv  # noqa: E402
+from test_panel import FAST, LIKELY, OTHER, Driven, Gated, NotSimulated, Real, commands, recordings, speed, whole_run  # noqa: E402
+from test_workout import of, the_csv  # noqa: E402
 from treadmill import cli, panel, terminal, window  # noqa: E402
 from treadmill.config import WorkoutSettings  # noqa: E402
 from treadmill.control import CANNOT_STOP, NOT_CONFIRMED, PULL_THE_PLUG  # noqa: E402
-from treadmill.fitshow import START, STOP  # noqa: E402
+from treadmill.fitshow import QUESTIONS, START, STOP  # noqa: E402
 from treadmill.devices import Device  # noqa: E402
 from treadmill.panel import NOTHING_YET, TOO_LATE, View  # noqa: E402
-from treadmill.run import CHECK_BEFORE_RECONNECT, Readings  # noqa: E402
+from treadmill.run import (  # noqa: E402
+    CHECK_BEFORE_RECONNECT, CONNECTED, CONNECTING, HOW_TO_GO_ON, LOST, RECONNECTING, STOP_UNCONFIRMED, Readings,
+)
 
 LEFT = Qt.MouseButton.LeftButton
 SILENT = (
@@ -483,7 +485,14 @@ WARNINGS = (
     "Could not reconnect: simulated: the treadmill cannot be reached. Check that the treadmill is switched on and in "
     f"range, and that no other app (FitShow, Kinomap) is connected to it. {CANNOT_STOP} Press r to reconnect, or "
     f"Ctrl-C to leave.\n{SILENT}",
+    STOP_UNCONFIRMED,
+    "Could not reconnect: this device is missing what the app needs: the FitShow channels fff2 and fff1 in service fff0, "
+    f"2acd. {CHECK_BEFORE_RECONNECT} {CANNOT_STOP} {panel.in_a_window(HOW_TO_GO_ON)}\n{STOP_UNCONFIRMED}",
+    f"NOT CONNECTED yet, so Stop cannot be sent. {CANNOT_STOP} Press Space again once the app is connected."
+    f"\n{STOP_UNCONFIRMED}",
+    f"{PULL_THE_PLUG}\n{STOP_UNCONFIRMED}\n{SILENT}",
 )
+FOUND = ("", panel.ASKING, panel.MOVING, panel.ABOUT_TO_MOVE, panel.RESTING, panel.OTHERWISE)
 STATES = ("unknown", "idle", "running", "start countdown, 5 s left", "safety key pulled, or something as long")
 
 
@@ -495,10 +504,16 @@ def views():
                   replace(known, lost=True), replace(known, lost=True, reconnecting=True), replace(known, silent=True)):
             for run in (replace(NOTHING_YET, readings=r), replace(NOTHING_YET, readings=r, connecting=False),
                         replace(NOTHING_YET, readings=r, connecting=False, started=True),
-                        replace(NOTHING_YET, readings=r, connecting=False, started=True, stopping=True, ended=True)):
+                        replace(NOTHING_YET, readings=r, connecting=False, started=True, stopping=True, ended=True),
+                        *(replace(NOTHING_YET, readings=r, connecting=False, started=True, found=f) for f in FOUND[1:])):
+                run = replace(run, connection=(
+                    RECONNECTING if r.reconnecting else LOST if r.lost else panel.SILENT if r.silent
+                    else CONNECTING if run.connecting else CONNECTED))
                 for over, leaving, again in ((False, False, False), (False, True, False), (True, False, True),
                                              (True, False, False), (True, True, False)):
                     yield View(run, over, again, again, leaving, "")
+        closing = replace(NOTHING_YET, readings=known, connecting=False, started=True, stopping=True, ended=True)
+        yield View(replace(closing, connection=LOST), False, False, False, True, "")  # dropped while closing
 
 
 def test_stop_is_always_there_and_nothing_moves(shown, monkeypatch):
@@ -506,7 +521,7 @@ def test_stop_is_always_there_and_nothing_moves(shown, monkeypatch):
     s.ready()
     w = s.window
     buttons = w.findChildren(QPushButton)
-    assert len(buttons) == 6
+    assert len(buttons) == 7
     w.resize(1, 1)
     assert w.size() == w.minimumSize() and w.height() <= 720
     places, showing = set(), [None]
@@ -519,12 +534,18 @@ def test_stop_is_always_there_and_nothing_moves(shown, monkeypatch):
         w.layout().activate()
         assert w.stop.isVisible() and w.stop.isEnabled() and w.rect().contains(w.stop.geometry())
         assert w.confirm.isVisible() == (v.run.readings.can_confirm and not v.over)
-        for text in (w.heading, w.warning, *w.values, w.notice, w.log):
+        assert w.connection.text() == window.CONNECTION_TEXTS[v.connection]
+        assert w.connection.font().pixelSize() >= 11 and w.heading.font().pixelSize() >= 11
+        assert w.new_run.isVisible() != w.reconnect.isVisible()
+        assert all(c.fontMetrics().horizontalAdvance(c.text()) <= c.width() for c in w.captions)
+        for text in (w.heading, w.warning, *w.values, w.notice, w.log, w.connection):
             assert text.text() == text.full_text and text.font().pixelSize() >= text.SMALLEST
-        places.add(tuple((b.x(), b.y(), b.width(), b.height()) for b in [*buttons, w.messages, w.warning]))
+        places.add(tuple((b.x(), b.y(), b.width(), b.height()) for b in [*buttons, w.messages, w.warning, *w.captions, *w.values, w.connection]))
     assert len(places) == 1
     others = [b for b in buttons if b is not w.stop]
     assert all(w.stop.width() * w.stop.height() > 3 * b.width() * b.height() for b in others)
+    assert w.reconnect.geometry() == w.new_run.geometry()
+    others.remove(w.reconnect), buttons.remove(w.reconnect)  # never both
     assert w.stop.styleSheet() and not any(b.styleSheet() for b in others)
     assert "STOP" in w.stop.text() and not any("stop" in b.text().lower() for b in others)
     assert not any(a.geometry().intersects(b.geometry()) for a in buttons for b in buttons if a is not b)
@@ -591,9 +612,10 @@ def test_earlier_messages_can_be_read_in_peace(shown):
 
 
 def test_headings():
-    def text(over=False, started=True, stopping=False, leaving=False, **readings):
+    def text(over=False, started=True, stopping=False, leaving=False, found="", connection=CONNECTED, **readings):
         r = replace(NOTHING_YET.readings, **readings)
-        run = replace(NOTHING_YET, readings=r, connecting=False, started=started, stopping=stopping, ended=stopping)
+        run = replace(NOTHING_YET, readings=r, connecting=False, started=started, stopping=stopping, ended=stopping,
+                      found=found, connection=connection)
         return window.heading(View(run, over, False, False, leaving, ""))
 
     assert text() == "Run in progress"
@@ -601,14 +623,235 @@ def test_headings():
     assert text(stopping=True, leaving=True) == "CLOSING as soon as the stop is confirmed"
     assert text(started=False, leaving=True) == "CLOSING: disconnecting"
     assert text(lost=True, leaving=True) == "CLOSING: disconnecting"
-    assert text(lost=True) == "NOT CONNECTED: press r to reconnect. The readings are OLD"
-    assert text(lost=True, reconnecting=True) == "NOT CONNECTED, reconnecting ... The readings are OLD"
+    assert text(stopping=True, leaving=True, connection=LOST) == "CLOSING: disconnecting"  # a drop while closing
+    assert text(lost=True) == "CONNECTION LOST: press Reconnect (r). The readings are OLD"
+    assert text(lost=True, reconnecting=True) == "CONNECTION LOST, reconnecting ... The readings are OLD"
     assert text(silent=True) == "NO DATA from the treadmill: the readings are OLD"
     # Without a connection nothing is being stopped, whatever was asked for before.
     assert text(lost=True, stopping=True) == text(lost=True)
     assert text(lost=True, reconnecting=True, stopping=True) == text(lost=True, reconnecting=True)
     assert text(silent=True, stopping=True) == text(silent=True)
     assert text(over=True) == "The run has ended. STOP WAS NOT CONFIRMED: check the belt, then close the window"
+
+    again = "Connected again.\n"
+    assert text(found=panel.ASKING) == f"{again}The app is asking the treadmill for its state"
+    assert text(found=panel.MOVING, set_kmh=2.414) == f"{again}THE BELT IS MOVING, set to 2.4 km/h"
+    assert text(found=panel.ABOUT_TO_MOVE, set_kmh=1.6) == f"{again}THE BELT IS ABOUT TO MOVE, set to 1.6 km/h"
+    unknown = "Its set speed is not known yet"
+    assert text(found=panel.MOVING) == f"{again}THE BELT IS MOVING. {unknown}"
+    assert text(found=panel.ABOUT_TO_MOVE) == f"{again}THE BELT IS ABOUT TO MOVE. {unknown}"
+    assert text(found=panel.RESTING) == f"{again}The treadmill is at rest"
+    assert text(found=panel.OTHERWISE, state="paused") == f"{again}The treadmill reports: paused"
+    # Stop and silence come first.
+    assert text(found=panel.MOVING, stopping=True) == text(stopping=True)
+    assert text(found=panel.MOVING, silent=True) == text(silent=True)
+
+
+# --- losing the connection ---
+
+
+def captions(s):
+    return [c.text() for c in s.window.captions]
+
+
+MARKED = ["State (OLD)", "Set to (OLD)", "Elapsed time (OLD)", "Waiting to be sent", "Total running time", "Distance (estimate)"]
+PLAIN = [c.removesuffix(" (OLD)") for c in MARKED]
+
+
+def colour_of(s, widget):
+    return s.window.grab().toImage().pixelColor(widget.mapTo(s.window, QPoint(2, 2))).name()
+
+
+def shows_a_loss(s):
+    w = s.window
+    return (
+        w.connection.text() == "CONNECTION LOST" and captions(s) == MARKED and w.stop.isEnabled()
+        and not any(b.isEnabled() for b in (w.start, w.faster, w.slower)) and w.reconnect.isVisible() and w.reconnect.isEnabled()
+    )
+
+
+def lose(s):
+    """Drop the connection, and wait until the window shows it."""
+    s.panel._loop.call_soon_threadsafe(s.sim.drop)
+    s.until(lambda: shows_a_loss(s))
+
+
+def test_a_loss_is_shown_within_a_second_and_handed_back(shown):
+    s = shown()
+    s.until(lambda: s.window.connection.text() == "CONNECTED")
+    s.going()
+    w = s.window
+    assert captions(s) == PLAIN and not w.reconnect.isVisible() and w.new_run.isVisible()
+    plain = colour_of(s, w.connection)
+    began = time.monotonic()
+    s.panel._loop.call_soon_threadsafe(s.sim.drop)
+    s.until(lambda: shows_a_loss(s) and w.warning.text() == CANNOT_STOP)
+    assert time.monotonic() - began < 1
+    assert colour_of(s, w.connection) == "#c00000" != plain and "CONNECTION LOST" in w.heading.text()
+    assert "#808080" in w.values[0].styleSheet() and not w.values[4].styleSheet() and not w.new_run.isVisible()
+
+    n = len(s.sim.writes)
+    QTest.keyClick(w, " "), s.click(w.stop)
+    s.until(lambda: sum("so Stop cannot be sent" in t for t in s.all()) == 2)
+    s.click(w.start), s.click(w.faster), s.click(w.slower)
+    assert len(s.sim.writes) == n
+
+    s.click(w.reconnect)
+    s.until(lambda: "THE BELT IS MOVING, set to 1.6 km/h" in w.heading.text())
+    s.pump(0.3)
+    assert set(s.sim.writes[n:]) <= set(QUESTIONS) and len(s.sim.writes) > n
+    assert w.connection.text() == "CONNECTED" and captions(s) == PLAIN and w.warning.text() == ""
+    assert not w.values[0].styleSheet() and colour_of(s, w.connection) == plain
+    assert not w.reconnect.isVisible() and w.new_run.isVisible() and not w.new_run.isEnabled()
+    elapsed = s.panel.view().run.readings.elapsed_s
+    s.until(lambda: s.panel.view().run.readings.elapsed_s > elapsed)
+
+    s.click(w.faster)
+    s.until(lambda: s.heard("took over 1.8") and "set to 1.8 km/h" in w.heading.text())
+    s.click(w.slower)
+    s.until(lambda: s.heard("took over 1.6"))
+    s.click(w.stop)
+    s.until(lambda: w.new_run.isEnabled())
+    assert s.sim.commands == [START, speed(1.8), speed(1.6), STOP]
+    assert [e for e in s.last if e["kind"] == "command"][-1]["since_stop_ms"] < 500
+    assert w.connection.text() == "NOT CONNECTED"
+
+
+def test_a_loss_before_start(shown):
+    s = shown()
+    s.ready()
+    lose(s)
+    assert s.window.warning.text() == ""
+    s.click(s.window.reconnect)
+    s.until(lambda: "at rest" in s.window.heading.text())
+    s.click(s.window.start)
+    s.until(lambda: s.heard("it reports running") and s.window.heading.text() == "Run in progress")
+    assert s.sim.commands == [START]
+
+
+def test_a_failed_attempt_leaves_the_owner_in_charge(shown):
+    s = shown(link=Gated())
+    s.going()
+    lose(s)
+    w = s.window
+    s.click(w.reconnect)
+    s.until(lambda: w.connection.text() == "CONNECTION LOST, RECONNECTING")
+    assert w.reconnect.isVisible() and not w.reconnect.isEnabled() and w.stop.isEnabled() and captions(s) == MARKED
+    assert not any(b.isEnabled() for b in (w.start, w.faster, w.slower))
+    assert w.warning.text() == CANNOT_STOP
+    began = time.monotonic()
+    s.pump(0.1)
+    assert time.monotonic() - began < 0.5  # it responds
+    s.sim.refuses = 1
+    s.sim.gate.set()
+    s.until(lambda: shows_a_loss(s) and "cannot be reached" in w.warning.text())
+    assert CANNOT_STOP in w.warning.text()
+    s.pump(0.3)
+    assert shows_a_loss(s) and sum(e["kind"] == "reconnect" for e in s.last) == 1
+    s.click(w.reconnect)
+    s.until(lambda: "THE BELT IS MOVING" in w.heading.text())
+
+
+def test_closing_during_an_attempt(shown):
+    s = shown(link=Gated())
+    s.going()
+    lose(s)
+    s.click(s.window.reconnect)
+    s.until(lambda: s.window.connection.text() == "CONNECTION LOST, RECONNECTING")
+    began = time.monotonic()
+    s.window.close()
+    assert s.code() == 1 and time.monotonic() - began < 3 and s.sim.commands == [START]
+    s.window.refresh()
+    assert s.window.connection.text() == "CONNECTION LOST"
+
+
+def attempts(s):
+    return sum(e["kind"] == "reconnect" for e in s.last)
+
+
+@pytest.mark.parametrize("how", ["double click", "held letter"])
+def test_one_press_of_reconnect_is_one_attempt(shown, how):
+    s = shown()
+    s.going()
+    lose(s)
+    s.sim.refuses = 99
+    w = s.window
+    if how == "double click":
+        QTest.mousePress(w.reconnect, LEFT), QTest.mouseRelease(w.reconnect, LEFT)
+        s.until(lambda: s.heard("Could not reconnect") and w.reconnect.isEnabled())  # over before the second click
+        at = QPointF(10, 10)
+        event = QMouseEvent(QEvent.Type.MouseButtonDblClick, at, w.reconnect.mapToGlobal(at), LEFT, LEFT, Qt.KeyboardModifier.NoModifier)
+        s.app.sendEvent(w.reconnect, event)
+        QTest.mouseRelease(w.reconnect, LEFT)
+    else:
+        for n in range(10):
+            s.app.sendEvent(w, key_event("r", Qt.Key.Key_R, repeat=n > 0))
+            s.pump(0.2 if n < 2 else 0)
+    s.pump(0.3)
+    assert s.sim.refuses == 98 and attempts(s) == 1
+    s.click(w.reconnect)
+    s.until(lambda: s.sim.refuses == 97)
+
+
+def test_reconnect_is_only_the_key(shown, monkeypatch):
+    s = shown()
+    s.going()
+    lose(s)
+    pressed = []
+    monkeypatch.setattr(s.panel, "press", lambda key, at: pressed.append(key))
+    s.click(s.window.reconnect)
+    assert pressed == ["r"]
+
+
+def test_a_press_that_the_loss_cut_short_does_not_time_a_later_click(shown, monkeypatch):
+    s = shown()
+    s.going()
+    QTest.mousePress(s.window.faster, LEFT)
+    lose(s)
+    QTest.mouseRelease(s.window.faster, LEFT)
+    s.click(s.window.reconnect)
+    s.until(lambda: s.window.faster.isEnabled())
+    pressed = []
+    monkeypatch.setattr(s.panel, "press", lambda key, at: pressed.append((key, at)))
+    before = time.monotonic()
+    s.window.faster.click()
+    assert [key for key, _ in pressed] == ["u"] and pressed[0][1] >= before
+
+
+def test_a_silent_treadmill_is_shown(shown):
+    s = shown(timeouts={"silent_after": 0.3, "fresh_for": 5})
+    s.going()
+    w = s.window
+    s.sim.quiet |= {"state", "speed"}
+    s.until(lambda: w.connection.text() == "CONNECTED, NO DATA")
+    assert captions(s) == MARKED and "no longer hears" in w.warning.text() and "NO DATA" in w.heading.text()
+    assert w.stop.isEnabled() and w.faster.isEnabled() and not w.reconnect.isVisible()
+    s.sim.quiet.clear()
+    s.until(lambda: w.connection.text() == "CONNECTED")
+    assert captions(s) == PLAIN and w.warning.text() == ""
+    s.sim.quiet |= {"state", "speed"}
+    s.until(lambda: w.connection.text() == "CONNECTED, NO DATA")
+    s.click(w.stop)
+    s.until(lambda: STOP in s.sim.commands)
+    s.sim.quiet.clear()
+    s.until(lambda: s.over)
+
+
+def test_an_unconfirmed_stop_is_told_after_the_reconnect(shown):
+    s = shown(ignores_stop=99)
+    s.going()
+    s.click(s.window.stop)
+    s.until(lambda: STOP in s.sim.commands)
+    lose(s)
+    n = len(s.sim.writes)
+    s.sim.ignores_stop = 0
+    s.click(s.window.reconnect)
+    s.until(lambda: "THE BELT IS MOVING" in s.window.heading.text())
+    s.pump(0.2)
+    assert s.window.warning.text() == STOP_UNCONFIRMED and set(s.sim.writes[n:]) <= set(QUESTIONS)
+    s.click(s.window.stop)
+    s.until(lambda: s.window.new_run.isEnabled())
+    assert s.window.warning.text() == ""
 
 
 def test_the_warning_area_is_yellow_only_with_a_warning(shown):
@@ -1058,6 +1301,27 @@ def test_closing_without_a_connection(start):
     assert PULL_THE_PLUG in a.out.decode()
 
 
+def test_a_drop_and_two_attempts_in_the_whole_app(start, tmp_path):
+    a = start("--simulate", "link-drops").going().until("CONNECTION LOST")
+    time.sleep(0.2)  # until the window has shown it
+    a.do("w.refresh(); w.reconnect.click()").until("Could not reconnect")
+    time.sleep(0.2)
+    a.do("w.refresh(); w.reconnect.click()").until("The belt is moving")
+    time.sleep(0.2)
+    a.do("w.refresh(); w.faster.click()").until("took over 1.8").do("w.refresh(); w.stop.click()").until("The run is complete.")
+    a.do("w.close()")
+    a.exit()
+    assert commands(a.entries()) == [START, speed(1.8), STOP]
+    rows = the_csv(tmp_path / "workouts")  # exactly one
+    (drop,) = of(rows, "disconnect")
+    assert "have a gap" in drop["detail"] and len(of(rows, "reconnect")) == 2
+    failed, worked = of(rows, "reconnect-result")
+    assert "connected=False" in failed["detail"] and "cannot be reached" in failed["detail"]
+    assert "connected=True" in worked["detail"]
+    assert drop["time"] < failed["time"] < worked["time"] and drop["distance_m"] == worked["distance_m"]
+    assert "gap: the connection was lost once" in rows[-1]["detail"]
+
+
 def test_a_drop_while_closing_prints_the_advice(start):
     a = start("--simulate", "stays-stopping").going().do("w.close()").until("Stop was accepted")
     a.do("w.panel._loop.call_soon_threadsafe(w.panel._link.drop)")
@@ -1289,6 +1553,47 @@ def test_every_warning_fits_in_the_real_window(staged):
             assert w.size() == w.minimumSize() and w.warning.isVisible() and w.rect().contains(place(w.warning))
             assert w.warning.text() == w.warning.full_text == alert
             assert not place(w.warning).intersects(place(w.start)) and not place(w.warning).intersects(place(w.stop))
+
+
+def test_the_loss_fits_in_the_real_window_and_moves_nothing(staged, monkeypatch):
+    s = staged()
+    assert s.window.connection.text() == "NOT CONNECTED"
+    pick(s)
+    confirm(s)
+    s.ready()
+    w, showing, places = s.window, [None], set()
+    monkeypatch.setattr(s.panel, "view", lambda: showing[0])
+    place = lambda widget: QRect(widget.mapTo(w, QPoint(0, 0)), widget.size()).getRect()
+    for v in views():
+        showing[0] = v
+        w.refresh()
+        w.layout().activate()
+        for text in (w.connection, w.heading, w.notice, *w.values):
+            assert text.text() == text.full_text
+        assert w.connection.font().pixelSize() >= 11
+        assert all(c.fontMetrics().horizontalAdvance(c.text()) <= c.width() for c in w.captions)
+        watched = [w.start, w.faster, w.slower, w.stop, w.new_run, w.reconnect, w.another, w.warning, *w.captions, *w.values]
+        places.add(tuple(map(place, watched)))
+    assert len(places) == 1 and w.size() == w.minimumSize() and w.height() <= 800
+    assert place(w.reconnect) == place(w.new_run)
+
+
+def test_the_real_treadmill_is_reconnected_with_one_click(staged):
+    s = staged()
+    pick(s)
+    confirm(s)
+    s.going()
+    (s.sim,) = s.real.sims
+    lose(s)
+    n = len(s.sim.writes)
+    s.click(s.window.reconnect)
+    s.until(lambda: "THE BELT IS MOVING" in s.window.heading.text())
+    s.pump(0.2)
+    assert s.real.scans == 1 and s.real.linked == [LIKELY.address] and page(s) == "run"
+    assert s.sim._connection == 2 and set(s.sim.writes[n:]) <= set(QUESTIONS)
+    s.click(s.window.stop)
+    s.until(lambda: s.window.new_run.isEnabled())
+    assert s.sim.commands == [START, STOP]
 
 
 @pytest.mark.parametrize("text", ["", "The belt may move", "the belt may move ", " the belt may move"])

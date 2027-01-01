@@ -406,6 +406,79 @@ def test_a_drop_is_in_the_csv(driven):
     assert of(rows, "reconnect") and of(rows, "taken-over") and of(rows, "reconnect-result")
 
 
+GAP = "the distance and the running time have a gap"
+
+
+@pytest.mark.parametrize("state", ["running", "start countdown, 2 s left", "stopping", "paused"])
+def test_a_drop_that_may_hide_movement_is_a_gap(state):
+    f = Fed()
+    f.state(state)
+    f.record("disconnect", after=1)
+    assert f.rows[-1]["detail"].startswith(GAP)  # there even if the app is killed now
+    f.record("reconnect", attempt=1, after=60)
+    f.record("reconnect-result", attempt=1, connected=False, reason="x", after=1)
+    f.record("reconnect", attempt=2, after=1)
+    f.record("reconnect-result", attempt=2, connected=True, after=1)
+    f.at += 100
+    assert f.w.gaps == 1 and "gap: the connection was lost once" in f.w.summary(f.at)[-1]
+    assert "for 1:03 in all" in f.w.summary(f.at)[-1]
+    f.record("disconnect")  # before its state is known
+    f.at += 10
+    assert "lost 2 times" in f.w.summary(f.at)[-1] and "for 1:13 in all" in f.w.summary(f.at)[-1]
+    f.record("end", outcome="left")
+    f.at += 50
+    f.rows += f.w.end(f.at)
+    assert "for 1:13 in all" in f.rows[-1]["detail"] and f.rows[-1]["event"] == "workout-end"
+
+
+def test_gaps_add_up_over_the_runs_of_a_workout():
+    f = Fed()
+    for seconds in (20, 45):
+        f.command(START), f.state("running")
+        f.record("disconnect")
+        f.record("end", outcome="left", after=seconds)
+        f.at += 100  # the break is no gap
+        f.begin_run()
+    assert "lost 2 times" in f.w.summary(f.at)[-1] and "for 1:05 in all" in f.w.summary(f.at)[-1]
+
+
+@pytest.mark.parametrize("state", ["idle", "ended"])
+def test_a_drop_at_rest_is_no_gap(state):
+    f = Fed()
+    f.state(state)
+    f.record("disconnect")
+    f.rows += f.w.end(f.at + 9)
+    assert f.w.drops == 1 and not any("gap" in r["detail"] for r in f.rows)
+
+
+def test_a_start_that_was_not_answered_yet_may_have_moved_the_belt():
+    f = Fed()
+    f.state("idle")
+    f.command(START)
+    f.record("disconnect")
+    assert f.w.gaps == 1
+
+
+def test_without_a_distance_it_has_no_gap():
+    f = Fed(distance="none")
+    f.record("disconnect")
+    f.rows += f.w.end(f.at + 9)
+    assert f.w.drops == 1 and not any("gap" in r["detail"] for r in f.rows)
+
+
+def test_leaving_while_lost_is_told_from_a_normal_end(driven):
+    d = driven()
+    d.going()
+    d.drop()
+    d.leave()
+    d.code()
+    rows = the_csv(d.csvs)
+    (drop,), (end,) = of(rows, "disconnect"), of(rows, "run-end")
+    assert GAP in drop["detail"] and "you left while the treadmill was not connected" in end["detail"]
+    assert "gap: the connection was lost once" in rows[-1]["detail"]
+    assert any("have a gap" in text for text in d.panel.farewell())
+
+
 def test_an_ignored_speed_counts_against_the_share(driven, monkeypatch):
     monkeypatch.setattr(workout, "REPORTED_WITHIN", 0.2)
     d = driven("ignores-speed")

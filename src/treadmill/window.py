@@ -24,16 +24,18 @@ from types import TracebackType
 from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QFont, QFontMetrics, QMouseEvent, QResizeEvent
 from PySide6.QtWidgets import (
-    QApplication, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QSizePolicy,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QListWidget, QPlainTextEdit, QPushButton,
+    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from treadmill.config import ESTIMATE, TREADMILL, WorkoutSettings
 from treadmill.control import STANDSTILL_KEY, Link
 from treadmill.devices import Device
-from treadmill.panel import Panel, RealTreadmill, ScanView, View
+from treadmill.panel import (
+    ABOUT_TO_MOVE, ASKING, MOVING, NOT_CONNECTED, OTHERWISE, RESTING, SILENT, Panel, RealTreadmill, ScanView, View,
+)
 from treadmill.recording import BackgroundWriter
-from treadmill.run import CHECK_BEFORE_RECONNECT
+from treadmill.run import CHECK_BEFORE_RECONNECT, CONNECTED, CONNECTING, LOST, RECONNECTING
 from treadmill.session import STOP_KEY, STOP_SIGNALS
 from treadmill.terminal import FASTER_KEY, RECONNECT_KEY, SLOWER_KEY, START_KEY, KeyParser
 from treadmill.workout import metres, minutes
@@ -44,6 +46,8 @@ LATEST_PRESS = 600.0  # seconds; an event that claims to be older has a clock of
 PRINT_TIMEOUT = 2.0  # a paused terminal must not keep the app running
 FROZEN_AFTER = 5.0  # seconds from the end of everything until a window that hangs is given up
 NO_BREAK_SPACE = "\xa0"  # Option+Space on a Mac
+READINGS = 3  # so many of the values are the treadmill's: state, set speed and elapsed time
+OLD = " (OLD)"
 LONGEST_NAME = 40  # letters; even wide ones leave room for the address
 _LETTERS = {START_KEY, FASTER_KEY, SLOWER_KEY, STANDSTILL_KEY, RECONNECT_KEY}
 _COMMAND_KEYS = (
@@ -60,13 +64,23 @@ def press_time(timestamp_ms: int) -> float:
 # --- what it says ------------------------------------------------------------
 
 
+CONNECTION_TEXTS = {
+    NOT_CONNECTED: "NOT CONNECTED",
+    CONNECTING: "CONNECTING",
+    CONNECTED: "CONNECTED",
+    SILENT: "CONNECTED, NO DATA",
+    LOST: "CONNECTION LOST",
+    RECONNECTING: "CONNECTION LOST, RECONNECTING",
+}
+
+
 def heading(v: View) -> str:
     """Where the run stands, in one or two lines."""
     r = v.run.readings
     if v.choosing:
         return "CLOSING" if v.leaving else "NOT CONNECTED. First pick your treadmill, then confirm"
     if v.leaving and not v.over:
-        if r.lost or not (v.run.started or v.run.stopping):
+        if v.lost or r.lost or not (v.run.started or v.run.stopping):
             return "CLOSING: disconnecting"
         if r.can_confirm:
             return "NOT CLOSED YET: the treadmill does not confirm the stop. Do you see the belt stand still?"
@@ -78,9 +92,9 @@ def heading(v: View) -> str:
             return "The run has ended" + (", and its stop was confirmed" if v.stop_confirmed else "")
         return "The run has ended. STOP WAS NOT CONFIRMED: check the belt, then close the window" if not v.leaving else "CLOSING"
     if r.reconnecting:
-        return "NOT CONNECTED, reconnecting ... The readings are OLD"
+        return "CONNECTION LOST, reconnecting ... The readings are OLD"
     if r.lost:
-        return f"NOT CONNECTED: press {RECONNECT_KEY} to reconnect. The readings are OLD"
+        return f"CONNECTION LOST: press Reconnect ({RECONNECT_KEY}). The readings are OLD"
     if v.run.connecting:
         return "Connecting ..."
     if r.silent:
@@ -89,7 +103,23 @@ def heading(v: View) -> str:
         return "STOPPING: waiting until the stop is confirmed"
     if v.run.ended:
         return "The run is ending"
+    if v.run.found:
+        return f"Connected again.\n{found_text(v)}"
     return "Run in progress" if v.run.started else "Connected. The belt was not started"
+
+
+def found_text(v: View) -> str:
+    """What the belt does after a reconnect. The speed is the one reported now, as in the readings."""
+    speed = ". Its set speed is not known yet"
+    if v.run.readings.set_kmh is not None:
+        speed = f", set to {reading_texts(v)[1]}"
+    return {
+        ASKING: "The app is asking the treadmill for its state",
+        MOVING: f"THE BELT IS MOVING{speed}",
+        ABOUT_TO_MOVE: f"THE BELT IS ABOUT TO MOVE{speed}",
+        RESTING: "The treadmill is at rest",
+        OTHERWISE: f"The treadmill reports: {v.run.readings.state}",
+    }[v.run.found]
 
 
 def reading_texts(v: View) -> tuple[str, str, str, str]:
@@ -213,6 +243,18 @@ class Button(QPushButton):
     def _clicked(self) -> None:
         self._act(time.monotonic() if self._pressed_at is None else self._pressed_at)
 
+    def allow(self, allowed: bool) -> None:
+        if not allowed:
+            self._pressed_at = None  # Qt does not tell a disabled button that it was let go
+        self.setEnabled(allowed)
+
+
+class OnceButton(Button):
+    """A double click counts as one: what the first click began may be over before the second."""
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        event.accept()
+
 
 class StopButton(Button):
     """Acts as soon as any mouse button goes down on it."""
@@ -236,11 +278,30 @@ class StopButton(Button):
             self._act(time.monotonic())
 
 
-def _row(*cells: QWidget | None) -> QHBoxLayout:
+def _in_one_place(*widgets: QWidget) -> QGridLayout:
+    """Each where the others are; at most one of them may be visible."""
+    place = QGridLayout()
+    for widget in widgets:
+        _keep_space(widget)
+        place.addWidget(widget, 0, 0)
+    return place
+
+
+def _keep_space(widget: QWidget) -> None:
+    """Hidden or not, nothing else moves."""
+    policy = widget.sizePolicy()
+    policy.setRetainSizeWhenHidden(True)
+    widget.setSizePolicy(policy)
+
+
+def _row(*cells: QWidget | QLayout | None) -> QHBoxLayout:
     """Cells of the same width; None leaves one empty."""
     line = QHBoxLayout()
     for cell in cells:
-        line.addWidget(QWidget() if cell is None else cell, 1)
+        if isinstance(cell, QLayout):
+            line.addLayout(cell, 1)
+        else:
+            line.addWidget(QWidget() if cell is None else cell, 1)
     return line
 
 
@@ -365,10 +426,14 @@ class Window(QWidget):
         super().__init__()
         self._panel = panel
         self._parser = KeyParser()
+        self._old = False  # the readings are marked as old
         self.setWindowTitle(f"Treadmill ({'SIMULATED' if panel.simulated else 'REAL'})")
 
         which = f" ({panel.simulate})" if panel.simulate else ""
-        self.notice = Fitted(24, 15, bold=True)
+        top = 24 if panel.real else 36  # beside the connection, what is simulated needs two lines
+        self.notice = Fitted(top, 15, bold=True)
+        self.connection = Fitted(top, 15, bold=True)
+        self.connection.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.notice.show_text(
             f"SIMULATED treadmill{which}: nothing will move." if panel.simulated else "REAL treadmill: the belt can move."
         )
@@ -385,11 +450,12 @@ class Window(QWidget):
         self.slower = Button(f"Slower  ({SLOWER_KEY})", key(SLOWER_KEY))
         self.stop = StopButton(key(STOP_KEY))
         self.confirm = Button(f"The belt stands still  ({STANDSTILL_KEY})", key(STANDSTILL_KEY), height=40)
-        keeps_space = self.confirm.sizePolicy()
-        keeps_space.setRetainSizeWhenHidden(True)
-        self.confirm.setSizePolicy(keeps_space)
+        _keep_space(self.confirm)
         self.confirm.hide()
         self.new_run = Button("New run", lambda _at: panel.new_run(), height=40)
+        # In the place of New run, which is never possible while the connection is lost.
+        self.reconnect = OnceButton(f"Reconnect  ({RECONNECT_KEY})", key(RECONNECT_KEY), height=40)
+        self.reconnect.hide()
         self.another = Button("Another treadmill", lambda _at: panel.another_treadmill(), height=40) if panel.real else None
         self.messages = QPlainTextEdit(readOnly=True)
         self.messages.setMinimumHeight(48)
@@ -399,16 +465,19 @@ class Window(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 12)
         layout.setSpacing(8)
-        layout.addWidget(self.notice)
+        layout.addLayout(_row(self.notice, self.connection))
         layout.addWidget(self.heading)
         layout.addWidget(self.log)  # outside the stage, so that a problem shows at every one
         readings = QGridLayout()
         readings.setVerticalSpacing(0)
         distance = {ESTIMATE: "Distance (estimate)", TREADMILL: "Distance (treadmill)"}.get(panel.distance_kind, "Distance")
-        captions = ("State", "Set to", "Elapsed time", "Waiting to be sent", "Total running time", distance)
-        for n, caption in enumerate(captions):
+        texts = ("State", "Set to", "Elapsed time", "Waiting to be sent", "Total running time", distance)
+        self.captions = [QLabel(text) for text in texts]
+        for n, caption in enumerate(self.captions):
             row, column = n // 3 * 2, n % 3
-            readings.addWidget(QLabel(caption), row, column)
+            # Otherwise its text would decide the width of the column.
+            caption.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            readings.addWidget(caption, row, column)
             readings.addWidget(self.values[n], row + 1, column)
             readings.setColumnStretch(column, 1)
         run_page, run_layout = _page() if panel.real else (None, layout)
@@ -419,7 +488,7 @@ class Window(QWidget):
         if self.stage:
             layout.addWidget(self.stage)
         layout.addLayout(_row(self.stop))
-        layout.addLayout(_row(self.confirm, self.new_run, *([self.another] if self.another else [])))
+        layout.addLayout(_row(self.confirm, _in_one_place(self.new_run, self.reconnect), *([self.another] if self.another else [])))
         layout.addWidget(self.messages, 1)
         width = 640 if panel.real else 460  # the lines of the safety conditions are long
         self.setMinimumSize(width, layout.minimumSize().height())
@@ -448,6 +517,7 @@ class Window(QWidget):
     def refresh(self) -> None:
         v = self._panel.view()
         # First what the owner needs most, in case something below raises every time.
+        self._show_connection(v)
         self.confirm.setVisible(v.run.readings.can_confirm and not v.over)
         if said := self._panel.messages(MESSAGES_AT_ONCE):
             self.messages.appendPlainText("\n".join(said))  # scrolls only if the end was in view
@@ -466,6 +536,24 @@ class Window(QWidget):
         self.heading.show_text(heading(v))
         for label, text in zip(self.values, (*reading_texts(v), *workout_texts(v))):
             label.show_text(text)
+
+    def _show_connection(self, v: View) -> None:
+        """Whether it stands, which readings are old because of it, and what can be pressed. Stop always can."""
+        text = CONNECTION_TEXTS[v.connection]
+        if text != self.connection.full_text:
+            self.connection.setStyleSheet("background: #c00000; color: white;" if v.lost else "")
+            self.connection.show_text(text)
+        for button in (self.start, self.faster, self.slower):
+            button.allow(not v.lost)
+        reconnecting = v.lost and not v.over
+        self.reconnect.allow(v.connection == LOST and not v.over and not v.leaving)
+        self.new_run.setVisible(not reconnecting)
+        self.reconnect.setVisible(reconnecting)
+        if v.old != self._old:
+            self._old = v.old
+            for caption, value in list(zip(self.captions, self.values))[:READINGS]:
+                caption.setText(f"{caption.text()}{OLD}" if v.old else caption.text().removesuffix(OLD))
+                value.setStyleSheet("color: #808080;" if v.old else "")
 
     # --- keys, closing ---
 
@@ -505,6 +593,8 @@ class Window(QWidget):
         if event.modifiers() & _COMMAND_KEYS or "\x1b" in text:
             return False
         for key in self._parser.feed(text.encode(errors="ignore"), at):
+            if key == RECONNECT_KEY and event.isAutoRepeat():
+                continue  # one press is one attempt, however long the key is held
             self._panel.press(key, at)
         return text.lower() in _LETTERS
 

@@ -19,12 +19,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from treadmill import session
+from treadmill import fitshow, session
 from treadmill.config import WorkoutSettings
-from treadmill.control import Link
+from treadmill.control import ACTIVE, AT_REST, CANNOT_STOP, Link
 from treadmill.devices import Device, scan_problem
 from treadmill.recording import BackgroundFile, BackgroundRecorder, FileProblem
-from treadmill.run import CHECK_BEFORE_RECONNECT, CONNECTING, LOST, RECONNECTING, Readings, Run
+from treadmill.run import (
+    CHECK_BEFORE_RECONNECT, CONNECTED, CONNECTING, LOST, RECONNECTING, STOP_UNCONFIRMED, Readings, Run,
+)
 from treadmill.session import STOP_KEY, OnKey
 from treadmill.terminal import FASTER_KEY, KEYS, RECONNECT_KEY, SLOWER_KEY, START_KEY
 from treadmill.workout import WorkoutLog
@@ -35,6 +37,7 @@ LATE = 1.0  # seconds; an older Start or Faster is not carried out: nobody expec
 TOO_LATE = f"That press was more than {LATE:g} s ago, so it came too late and nothing was sent. Press again if you still want it."
 # What the run says for a terminal, and what is true in a window instead.
 _IN_A_WINDOW = {
+    f"Press {RECONNECT_KEY} to reconnect": f"Press Reconnect ({RECONNECT_KEY})",
     "or Ctrl-C to leave": "or close the window to leave",
     "Ctrl-C then leaves the app": "closing the window then leaves the app",
     "it is sent if you press Space or Ctrl-C. To leave without it, pull the power plug": (
@@ -44,6 +47,11 @@ _IN_A_WINDOW = {
     "Ctrl-C only leaves the app": "closing the window only leaves the app",
     "the app then ends and sends nothing more": "the run then ends and sends nothing more",
 }
+# Where the connection stands, besides what `run` calls it.
+NOT_CONNECTED, SILENT = "not connected", "silent"
+# What a reconnect found, until this connection has a start of its own.
+ASKING, MOVING, ABOUT_TO_MOVE, RESTING, OTHERWISE = "asking", "moving", "about to move", "resting", "otherwise"
+_SILENCE = "no longer hears from the treadmill"  # in the warning of a silent treadmill
 CLOSED_EARLY = "the window was closed before the app connected"
 SCAN_PATIENCE = 30.0  # seconds beyond the scan's own time: macOS may be asking whether Bluetooth is allowed
 NO_ANSWER = (
@@ -90,6 +98,8 @@ class RunView:
     started: bool = False  # start was sent
     stopping: bool = False  # Stop is being sent or followed
     ended: bool = False  # nothing but Stop is sent any more
+    connection: str = CONNECTING  # or CONNECTED, SILENT, LOST, RECONNECTING
+    found: str = ""  # by a reconnect: ASKING, MOVING, ABOUT_TO_MOVE, RESTING, OTHERWISE; empty: nothing to say
 
 
 @dataclass(frozen=True)
@@ -110,6 +120,24 @@ class View:
     csv: str = ""  # the path of the workout's CSV; empty: no workout yet
     log_problem: str = ""  # a CSV or recording that is missing or incomplete now; empty: none
 
+    @property
+    def connection(self) -> str:
+        """Where it stands: NOT_CONNECTED, or what the run says. A run that was left while it was lost stays LOST."""
+        if self.choosing:
+            return NOT_CONNECTED
+        if self.over:
+            return LOST if self.run.connection in (LOST, RECONNECTING) else NOT_CONNECTED
+        return self.run.connection
+
+    @property
+    def lost(self) -> bool:
+        return self.connection in (LOST, RECONNECTING)
+
+    @property
+    def old(self) -> bool:
+        """The readings are not current, because the connection is lost or nothing is heard."""
+        return self.lost or self.run.readings.lost or self.run.readings.silent
+
 
 NOTHING_YET = RunView(Readings("unknown", None, None, None, None, False))
 NEW = View(NOTHING_YET, False, False, False, False, "")
@@ -125,6 +153,9 @@ class WindowRun(Run):
     """A run that a window drives: it can be left without anybody at a terminal."""
 
     closed_unstarted = False  # the owner left, and there was nothing to stop
+    _dropped = False  # also while leaving, when `Run` goes on calling it connected
+    _reconnected = False  # this connection is not the run's first
+    _taken_over = False  # on this connection the belt was seen to run from an earlier start
 
     def stop(self, asked_at: float) -> None:
         if self._connection == CONNECTING:
@@ -175,12 +206,39 @@ class WindowRun(Run):
         c = self.controller
         return RunView(
             self.readings(), connecting=self._connection == CONNECTING, started=c.started_in_this_run,
-            stopping=c.stop_begun, ended=c.has_ended,
+            stopping=c.stop_begun, ended=c.has_ended, connection=self._where(), found=self._found(),
         )
 
+    def _where(self) -> str:
+        if self._dropped:
+            return RECONNECTING if self._connection == RECONNECTING else LOST
+        return SILENT if self._connection == CONNECTED and self.controller.silent else self._connection
+
+    def _found(self) -> str:
+        """What the belt does after a reconnect, as far as the treadmill has said it on this connection."""
+        c = self.controller
+        if not self._reconnected or self._dropped or (c.start_attempted and not self._taken_over):
+            return ""
+        if c.state is None:
+            return ASKING
+        if c.state.code in ACTIVE:  # its set speed may not be known yet
+            return MOVING if c.is_running else ABOUT_TO_MOVE
+        if c.state.code in AT_REST and not c.set_kmh:
+            return RESTING if self._ready else ASKING  # only then does Start work
+        return OTHERWISE
+
     def _is_connected(self, c) -> None:
+        self._reconnected, self._dropped, self._taken_over = self._dropped, False, False
         super()._is_connected(c)
         self._changed()
+
+    def _is_lost(self) -> None:
+        self._dropped = True
+        super()._is_lost()
+
+    def _has_taken_over(self) -> None:
+        self._taken_over = True
+        super()._has_taken_over()
 
 
 class _NoAnswer(Exception):
@@ -236,7 +294,8 @@ class Panel:
         self._view = NEW
         with self._lock:
             self._choose() if self.real else self._ask_for_a_run()
-        self._plug = self._warning = ""  # the two parts of the alert
+        # The parts of the alert. Each has to go as soon as it is no longer true.
+        self._plug = self._failure = self._unconfirmed = self._warning = ""
         self._messages: deque[str] = deque()
         self._farewell: deque[str] = deque()  # what was said since the owner left
         self._reported: set[tuple[int, str]] = set()  # errors of the window, by run
@@ -364,9 +423,12 @@ class Panel:
         problem, log = self._log_problem(), self._log.view()
         with self._lock:
             return replace(
-                self._view, alert="\n".join(filter(None, (self._plug, self._warning))), running_s=log.running_s,
-                distance_m=log.distance_m, csv=str(log.path or ""), log_problem=problem,
+                self._view, alert=self._alert(), running_s=log.running_s, distance_m=log.distance_m,
+                csv=str(log.path or ""), log_problem=problem,
             )
+
+    def _alert(self) -> str:
+        return "\n".join(filter(None, (self._plug, self._failure, self._unconfirmed, self._warning)))
 
     def _log_problem(self, again: bool = False) -> str:
         """What is wrong now with the files of this opening, in short.
@@ -423,11 +485,43 @@ class Panel:
             self._messages.append(text)
             if self._leaving and not shown_only:
                 self._farewell.append(text)
-            if "PULL THE POWER PLUG" in text:
+            if text.startswith("Could not reconnect"):
+                self._forget_attempt()
+                self._failure = text
+                if CANNOT_STOP in text:
+                    self._plug = ""  # not twice
+            elif text == STOP_UNCONFIRMED:
+                self._unconfirmed = text
+            elif "PULL THE POWER PLUG" in text:
                 self._plug = text
+                if CANNOT_STOP in text:
+                    self._failure = self._failure.replace(f"{CANNOT_STOP} ", "")  # not twice
             elif text.startswith("WARNING") and "pull the power plug" in text.lower():
                 self._warning = text
         self._log.message(text)
+
+    def _forget_attempt(self) -> None:
+        """Of the yellow texts, only the bare advice about the plug outlasts an attempt to reconnect. The lock is held."""
+        if CANNOT_STOP in self._plug or CANNOT_STOP in self._failure:
+            self._plug = CANNOT_STOP
+        self._failure = ""
+
+    def _forget_silence(self) -> None:
+        """The lock is held."""
+        if _SILENCE in self._warning:
+            self._warning = ""
+
+    def _keep_the_alert_true(self, kind: str, *args: object, **fields: object) -> None:
+        """Take away what this record of the run ends. It comes before the messages about it."""
+        with self._lock:
+            if kind in ("heard-again", "disconnect"):
+                self._forget_silence()
+            elif kind == "reconnect":
+                self._forget_attempt()
+            elif kind == "reconnect-result" and fields["connected"]:
+                self._plug = self._failure = self._warning = ""  # a Stop that was not confirmed still is not
+            elif kind == "command" and fitshow.START in args:
+                self._unconfirmed = ""
 
     # --- the runs' thread ---
 
@@ -513,8 +607,13 @@ class Panel:
         run = self._run
         confirmed = run is not None and run.stop_confirmed
         settled = confirmed or run is None or run.nothing_to_stop
+        self._forget_attempt()
+        self._forget_silence()
+        self._unconfirmed = ""
         if settled:
             self._plug = self._warning = ""
+        else:
+            self._plug = self._plug or CANNOT_STOP  # the run ended after a reconnect, which took the advice away
         last = run.view() if run else NOTHING_YET
         why = self._outcome if last.connecting else ""
         if why and not (self._failed or run.controller.stopped_by_owner):
@@ -538,7 +637,7 @@ class Panel:
                 f"Keys: {KEYS}. Closing the window stops too. Stop ends the run.",
                 f"Each {FASTER_KEY} or {SLOWER_KEY} changes the speed by 0.2 km/h, from 1.6 up to the cap of "
                 f"{self.cap:g} km/h.",
-                f"If the connection drops: {RECONNECT_KEY} reconnects, closing the window leaves. "
+                f"If the connection drops: Reconnect ({RECONNECT_KEY}) tries once to connect again, closing the window leaves. "
                 "Meanwhile the app cannot stop the belt.",
                 "The speed shown is the one the treadmill is set to, not what the belt does.",
             ],
@@ -556,6 +655,7 @@ class Panel:
                 fields["exit"] = 0
             if kind == "end":
                 self._outcome = str(fields["outcome"])
+            self._keep_the_alert_true(kind, *args, **fields)
             record(kind, *args, **fields)
             self._log.record(kind, *args, **fields)
 

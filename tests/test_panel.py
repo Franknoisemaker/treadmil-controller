@@ -16,7 +16,9 @@ from treadmill.control import CANNOT_STOP, ENDS_THE_CONNECTION, MAY_RESTART, NOT
 from treadmill.devices import Device
 from treadmill.fitshow import QUESTIONS, START, STOP
 from treadmill.panel import Panel
-from treadmill.run import CHECK_BEFORE_RECONNECT, HOW_TO_GO_ON
+from treadmill.run import (
+    CHECK_BEFORE_RECONNECT, CONNECTED, CONNECTING, HOW_TO_GO_ON, LOST, RECONNECTING, STOP_UNCONFIRMED,
+)
 from treadmill.simulator import NEVER, SimulatedTreadmill
 
 FAST = dict(
@@ -344,7 +346,7 @@ def test_a_late_start_or_faster_is_not_carried_out(driven):
 
 
 def test_messages_are_true_in_a_window(driven):
-    assert panel.in_a_window(HOW_TO_GO_ON) == "Press r to reconnect, or close the window to leave."
+    assert panel.in_a_window(HOW_TO_GO_ON) == "Press Reconnect (r), or close the window to leave."
     assert panel.in_a_window(ENDS_THE_CONNECTION) == (
         "Pulling the plug also drops the connection; closing the window then leaves the app."
     )
@@ -366,6 +368,353 @@ def test_messages_are_true_in_a_window(driven):
     )
     d.drop()
     assert d.heard("or close the window to leave") and not d.heard("Ctrl-C")
+
+
+# --- losing the connection ---
+
+
+class Gated(SimulatedTreadmill):
+    """Connects at once the first time; each later attempt waits for `gate`."""
+
+    def __init__(self, **faults):
+        super().__init__(**{**cli.LIKE_REAL, "tick": 0.02, "latency": 0, **faults})
+        self.gate, self.connecting = threading.Event(), threading.Event()
+
+    async def connect(self, on_drop):
+        if self._connection:
+            self.connecting.set()
+        while self._connection and not self.gate.is_set():
+            await asyncio.sleep(0.002)
+        await super().connect(on_drop)
+
+
+def reconnect(d, heard="Connected again"):
+    d.press("r")
+    d.until(lambda: d.heard(heard))
+
+
+def test_the_connection_in_the_view(driven):
+    assert panel.NEW.connection == CONNECTING and replace(panel.NEW, choosing=True).connection == panel.NOT_CONNECTED
+    d = driven(link=Gated())
+    d.ready()
+    assert d.panel.view().connection == CONNECTED
+    d.drop()
+    assert d.panel.view().connection == LOST and d.panel.view().lost and d.panel.view().old
+    d.press("r")
+    d.until(lambda: d.panel.view().connection == RECONNECTING)
+    assert d.panel.view().lost and d.panel.view().old
+    d.sim.gate.set()
+    d.until(lambda: d.panel.view().connection == CONNECTED)
+    assert not d.panel.view().old
+    d.press(" ")
+    d.until(lambda: d.over)
+    assert d.panel.view().connection == panel.NOT_CONNECTED
+
+
+def test_a_run_that_never_connected_is_not_lost(driven):
+    d = driven(missing=[fitshow.SERVICE])
+    d.until(lambda: d.over)
+    assert d.panel.view().connection == panel.NOT_CONNECTED and not d.panel.view().alert
+
+
+def test_a_run_left_while_lost_stays_lost(driven):
+    d = driven()
+    d.going()
+    d.drop()
+    d.leave()
+    d.code()
+    v = d.panel.view()
+    assert v.over and v.connection == LOST and "PULL THE POWER PLUG" in v.alert
+
+
+def test_a_drop_while_leaving_is_shown_as_lost(driven, monkeypatch):
+    d = driven(stopping=NEVER)
+    d.going()
+    d.leave()
+    d.until(lambda: STOP in d.sim.commands)
+    assert d.panel.view().connection == CONNECTED
+    seen = []
+    changed = panel.WindowRun._is_lost
+
+    def lost(run):
+        changed(run)
+        seen.append((run.view().connection, run._connection))
+
+    monkeypatch.setattr(panel.WindowRun, "_is_lost", lost)
+    d.panel._run.controller.on_lost = d.panel._run._is_lost
+    d.panel._loop.call_soon_threadsafe(d.sim.drop)
+    d.code()
+    assert seen == [(LOST, CONNECTED)] and d.panel.view().connection == LOST
+
+
+def test_a_drop_at_rest_gives_no_advice_about_the_plug(driven):
+    d = driven()
+    d.ready()
+    d.drop()
+    assert d.panel.view().alert == ""
+    d.sim.refuses = 1
+    reconnect(d, "Could not reconnect")
+    alert = d.panel.view().alert
+    assert alert.startswith("Could not reconnect: ") and "cannot be reached" in alert
+    assert alert.endswith("Press Reconnect (r), or close the window to leave.") and CANNOT_STOP not in alert
+    reconnect(d)
+    assert d.panel.view().alert == ""
+
+
+def test_what_is_on_yellow_ends_with_the_reconnect(driven):
+    d = driven(link=Gated())
+    d.going()
+    d.drop()
+    assert d.panel.view().alert == CANNOT_STOP
+    d.sim.refuses = 1
+    d.sim.gate.set()
+    reconnect(d, "Could not reconnect")
+    alert = d.panel.view().alert
+    assert "cannot be reached" in alert and alert.count(CANNOT_STOP) == 1
+    d.sim.gate.clear()
+    d.press("r")
+    d.until(lambda: d.panel.view().alert == CANNOT_STOP)  # the old reason goes, the advice stays
+    d.press(" ")
+    d.until(lambda: "NOT CONNECTED yet, so Stop cannot be sent" in d.panel.view().alert)
+    d.sim.gate.set()
+    d.until(lambda: d.heard("The belt is moving"))
+    assert d.panel.view().alert == "" and d.sim.commands == [START]
+
+
+def test_each_press_is_one_attempt(driven):
+    d = driven()
+    d.going()
+    d.drop()
+    d.sim.refuses = 99
+    for n in (1, 2, 3):
+        d.press("r")
+        d.until(lambda: sum("Could not reconnect" in s for s in d.all()) == n)
+        time.sleep(0.1)
+        assert d.sim.refuses == 99 - n and d.panel.view().connection == LOST
+
+
+@pytest.mark.parametrize("how", ["hangs", "missing"])
+def test_a_reconnect_that_fails_otherwise(driven, how):
+    d = driven(link=Gated(), timeouts={"attempt_timeout": 0.2})
+    d.going()
+    d.drop()
+    if how == "missing":
+        d.sim.services = []
+        d.sim.gate.set()
+    reconnect(d, "Could not reconnect")
+    alert = d.panel.view().alert
+    assert ("it took too long" if how == "hangs" else "this device is missing") in alert and CANNOT_STOP in alert
+    assert d.panel.view().connection == LOST and d.sim.commands == [START]
+
+
+def test_stop_after_a_failed_attempt_gives_the_advice_once(driven):
+    d = driven()
+    d.going()
+    d.drop()
+    d.sim.refuses = 1
+    reconnect(d, "Could not reconnect")
+    d.press(" ")
+    d.until(lambda: "so Stop cannot be sent" in d.panel.view().alert)
+    alert = d.panel.view().alert
+    assert alert.count(CANNOT_STOP) == 1 and "cannot be reached" in alert and CHECK_BEFORE_RECONNECT in alert
+
+
+def test_a_refused_stop_on_yellow_ends_with_a_failed_attempt(driven):
+    d = driven(link=Gated())
+    d.ready()
+    d.drop()
+    d.press("r")
+    d.until(lambda: d.panel._run._attempting)  # the attempt's beginning also takes such a text away
+    d.press(" ")
+    d.until(lambda: "NOT CONNECTED yet" in d.panel.view().alert)
+    d.sim.refuses = 1
+    d.sim.gate.set()
+    d.until(lambda: "Could not reconnect" in d.panel.view().alert)
+    alert = d.panel.view().alert
+    assert "NOT CONNECTED yet" not in alert and alert.count(CANNOT_STOP) == 1
+
+
+def test_stop_while_lost_is_never_sent_later(driven):
+    d = driven(link=Gated())
+    d.going()
+    d.drop()
+    d.press(" ")
+    d.until(lambda: d.heard("so Stop cannot be sent"))
+    assert d.panel.view().alert != CANNOT_STOP
+    d.press("r")
+    d.until(lambda: d.sim.connecting.is_set())
+    assert d.panel.view().connection == RECONNECTING and d.panel.view().alert == CANNOT_STOP
+    d.press(" ")
+    d.until(lambda: d.heard("NOT CONNECTED yet"))
+    n = len(d.sim.writes)
+    d.sim.gate.set()
+    d.until(lambda: d.heard("The belt is moving"))
+    time.sleep(0.3)
+    assert len(d.sim.writes) > n and set(d.sim.writes[n:]) <= set(QUESTIONS)
+
+
+def test_what_a_reconnect_found(driven):
+    d = driven()
+    d.ready()
+    assert d.panel.view().run.found == ""
+    d.drop()
+    assert d.panel.view().run.found == ""
+    d.sim.quiet.add("state")
+    reconnect(d)
+    time.sleep(0.1)
+    assert d.panel.view().run.found == panel.ASKING
+    d.sim.quiet.clear()
+    d.until(lambda: d.panel.view().run.found == panel.RESTING)
+    d.press("s")  # works at once, and is a start of this connection's own
+    d.until(lambda: d.heard("it reports running"))
+    assert d.panel.view().run.found == "" and d.panel.view().run.started
+    d.drop()
+    units = lambda: sum("speed unit" in text for text in d.all())
+    before = units()
+    reconnect(d)
+    d.until(lambda: d.panel.view().run.found == panel.MOVING)
+    d.until(lambda: d.heard("The belt is moving") and units() > before)  # until both are known, `Run` refuses Faster
+    d.press("u")
+    d.until(lambda: d.panel.view().run.readings.set_kmh == pytest.approx(1.77, abs=0.01))
+    assert d.panel.view().run.found == panel.MOVING
+    d.press(" ")
+    d.until(lambda: d.over)
+
+
+def test_a_reconnect_during_the_countdown(driven):
+    d = driven(countdown=60)
+    d.ready()
+    d.press("s")
+    d.until(lambda: d.sim.counting)
+    d.drop()
+    reconnect(d)
+    d.until(lambda: d.panel.view().run.found == panel.ABOUT_TO_MOVE)
+    d.until(lambda: d.panel.view().run.found == panel.MOVING)
+    assert d.sim.commands == [START]
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_a_moving_belt_is_reported_without_its_set_speed(driven, started):
+    d = driven(countdown=60)
+    d.ready()
+    if started:
+        d.press("s")
+        d.until(lambda: d.sim.counting)
+    d.drop()
+    d.sim.quiet.add("speed")
+    if not started:
+        d.sim.counting = 60  # somebody at the treadmill
+    reconnect(d)
+    d.until(lambda: d.panel.view().run.found == panel.ABOUT_TO_MOVE)
+    d.until(lambda: d.panel.view().run.found == panel.MOVING)
+    assert d.panel.view().run.readings.set_kmh is None and not d.heard("The belt is moving")
+    d.sim.quiet.clear()
+
+
+def test_an_idle_treadmill_with_a_set_speed_is_not_called_at_rest(driven):
+    d = driven()
+    d.going()
+    d.drop()
+    d.sim.halt(fitshow.IDLE)
+    reconnect(d)
+    d.until(lambda: d.panel.view().run.readings.state == "idle" and d.panel.view().run.readings.set_kmh)
+    d.until(lambda: d.heard("Start is not possible now"))  # everything was asked
+    assert d.panel.view().run.found == panel.OTHERWISE
+
+
+def test_a_belt_that_somebody_else_moves_is_reported_as_it_is(driven):
+    d = driven()
+    d.ready()
+    d.drop()
+    d.sim.halt(fitshow.PAUSED)
+    reconnect(d)
+    d.until(lambda: d.panel.view().run.found == panel.OTHERWISE)
+
+
+def test_an_unconfirmed_stop_is_on_yellow_until_the_run_is_over(driven):
+    d = driven(ignores_stop=99)
+    d.going()
+    d.press(" ")
+    d.until(lambda: STOP in d.sim.commands)
+    d.drop()
+    assert d.panel.view().alert == CANNOT_STOP
+    d.sim.ignores_stop = 0
+    reconnect(d)
+    d.until(lambda: d.heard("The belt is moving"))
+    assert d.panel.view().alert == STOP_UNCONFIRMED
+    d.press(" ")
+    d.until(lambda: d.over)
+    assert d.panel.view().stop_confirmed and d.panel.view().alert == ""
+
+
+def test_an_unconfirmed_stop_is_on_yellow_until_the_owner_starts_again(driven):
+    d = driven(stopping=NEVER)
+    d.going()
+    d.press(" ")
+    d.until(lambda: d.heard("Stop was accepted"))
+    d.drop()
+    d.sim.halt(fitshow.IDLE)
+    d.sim.target = 0
+    reconnect(d)
+    d.until(lambda: d.panel.view().run.found == panel.RESTING)
+    assert d.panel.view().alert == STOP_UNCONFIRMED
+    n = d.sim.commands.count(STOP)
+    d.press("s")
+    d.until(lambda: d.sim.commands[-1] == START and d.panel.view().alert == "")
+    assert d.sim.commands.count(STOP) == n
+
+
+def test_an_unconfirmed_stop_stays_on_yellow_over_a_second_drop(driven):
+    d = driven(stopping=NEVER)
+    d.going()
+    d.press(" ")
+    d.until(lambda: d.heard("Stop was accepted"))
+    d.drop()
+    d.sim.halt(fitshow.IDLE)
+    d.sim.target = 0
+    for n in (1, 2):
+        d.press("r")
+        d.until(lambda: sum("Connected again" in s for s in d.all()) == n)
+        d.until(lambda: d.panel.view().run.found == panel.RESTING)
+        assert d.panel.view().alert == STOP_UNCONFIRMED
+        if n == 1:
+            d.drop()
+            assert STOP_UNCONFIRMED in d.panel.view().alert
+    d.press("s")
+    d.until(lambda: d.sim.commands[-1] == START and d.panel.view().alert == "")
+
+
+def test_the_silence_warning_ends_with_data(driven):
+    d = driven(timeouts={"silent_after": 0.3, "fresh_for": 5})
+    d.going()
+    d.sim.quiet |= {"state", "speed"}
+    d.until(lambda: d.panel.view().connection == panel.SILENT)
+    assert "no longer hears" in d.panel.view().alert and d.panel.view().old
+    d.sim.quiet.clear()
+    d.until(lambda: d.panel.view().connection == CONNECTED)
+    assert d.panel.view().alert == "" and not d.panel.view().old
+
+
+def test_the_silence_warning_ends_with_a_drop(driven):
+    d = driven(timeouts={"silent_after": 0.3, "fresh_for": 5})
+    d.going()
+    d.sim.quiet |= {"state", "speed"}
+    d.until(lambda: "no longer hears" in d.panel.view().alert)
+    d.drop()
+    assert d.panel.view().alert == CANNOT_STOP and d.panel.view().connection == LOST
+
+
+def test_the_real_treadmill_is_reconnected_without_a_scan_or_text(staged):
+    d = staged()
+    d.panel.connect(LIKELY, cli.CONFIRMATION)
+    d.going()
+    (d.sim,) = d.real.sims
+    d.drop()
+    n = len(d.sim.writes)
+    reconnect(d)
+    d.until(lambda: d.panel.view().run.found == panel.MOVING)
+    time.sleep(0.1)
+    assert d.real.scans == 1 and d.real.linked == [LIKELY.address] and set(d.sim.writes[n:]) <= set(QUESTIONS)
 
 
 # --- leaving ---

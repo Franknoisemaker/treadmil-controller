@@ -158,21 +158,47 @@ switched to the real one while it is open. The title and the top line always say
 
 - **Stop** is the big red button. It acts as soon as the mouse button goes down. While the window is in front,
   **Space** is always Stop too, whichever button is selected. With another app in front, no key reaches it.
-- The letters `s`, `u`, `d`, `y` and `r` do the same as in the terminal; the buttons show theirs, except
-  `r` (reconnect), which has no button yet. A Start or Faster that reaches the app more than a second late,
+- The letters `s`, `u`, `d`, `y` and `r` do the same as in the terminal; the buttons show theirs.
+  A Start or Faster that reaches the app more than a second late,
   because the window did not respond, is not carried out, and the app says so.
-- At the top are the state, the speed the treadmill is **set to**, the time, a speed that still waits
+- The top line also shows the connection: `NOT CONNECTED`, `CONNECTING`, `CONNECTED`, `CONNECTED, NO DATA` or, white on
+  red, `CONNECTION LOST`, and `CONNECTION LOST, RECONNECTING` during an attempt. See
+  [below](#losing-the-connection-in-the-window).
+- Under it are the state, the speed the treadmill is **set to**, the time, a speed that still waits
   to be sent, and the running time and distance of the whole workout. What is not known yet says "unknown". All
   messages are at the bottom, and can be scrolled back to.
 - Once the belt was started, a line under the heading shows where the [workout's CSV](#the-workout-csv) is. It turns
   purple for as long as that CSV or a recording is missing or incomplete.
-- A warning to **pull the power plug** stands on yellow until the run has ended and the stop was confirmed. Milder
+- A warning to **pull the power plug** stands on yellow until the run has ended and the stop was confirmed,
+  or until the app has reconnected. A warning that the treadmill is silent ends when it is heard again. Milder
   advice about the plug, such as a normal stop gives too, is only among the messages.
 - When the treadmill stays on "stopping", the button **The belt stands still** appears below Stop. It does the
   same as `y`.
 - **New run**, after a run has ended and its stop was confirmed, connects again and begins at the slowest speed.
   The belt starts only when you press Start. Each run has its own recording; all of them share one workout CSV.
 - A run that never connected says so at the top, and why.
+
+### Losing the connection in the window
+
+The belt runs on when Bluetooth drops, and **the app can no longer stop it: if it is moving and should not, pull the
+power plug.** Within a second the window shows `CONNECTION LOST` in white on red, and that advice on yellow if start
+was sent in this run. State, set speed and elapsed time are greyed and marked `OLD`. Start, Faster and Slower are
+disabled. Stop stays enabled, but it only says that it cannot be sent; it is not remembered for later.
+
+- **Reconnect** (`r`) then stands in the place of New run. One press is one attempt, of up to 30 seconds; a double click
+  or a held key counts as one. Meanwhile the label says `CONNECTION LOST, RECONNECTING`, and you can close the window.
+  On the real treadmill you need not scan or type the confirmation again. The app never tries by itself.
+- **If it fails**, the reason stands on yellow, with the advice about the plug if start was sent. Press Reconnect
+  again, or close the window.
+- **If it works**, the yellow goes, and the heading says what the treadmill reports: that the belt is moving or about to
+  move, and its set speed once that is known, or that it is at rest. Faster, Slower and Stop work on a moving belt,
+  Start on one at rest. The app itself has sent only questions. If a Stop was not confirmed before the drop, that
+  stands on yellow until the run is over or you start again.
+
+When the treadmill is connected but sends nothing for 5 seconds, the window shows `CONNECTED, NO DATA`, the warning on
+yellow, and the readings as `OLD`. Stop is still sent. All of it goes when data comes again.
+
+### Leaving, errors and the exit code
 
 **Leaving**: close the window, quit, press Ctrl-C in the terminal, or close the terminal. If start was sent, the app
 sends Stop first, and the window stays open until the treadmill or you confirmed the stop, or the connection dropped. Unlike
@@ -240,7 +266,7 @@ Every file has the same columns; a cell that does not apply is empty.
 | `result` | of a speed: `yes` if the treadmill reported it within 5 seconds and within 0.1 km/h, else `no`. Of start and Stop: `accepted`. `interrupted`: a newer speed, Stop, a lost connection or the end came first |
 | `write-failed` | a command could not be written |
 | `message` | what the window said |
-| `disconnect` | the connection was lost without you asking for it |
+| `disconnect` | the connection was lost without you asking for it. `detail` says if the distance has a gap |
 | `reconnect`, `reconnect-result`, `taken-over`, `silent`, `heard-again`, `let-go` | as in the [recording](#a-run) |
 | `standstill-confirmed` | you said that the belt stands still |
 | `unit`, `notification`, `window-error` | the speed unit, other raw data from the treadmill, and an error of the window |
@@ -257,6 +283,11 @@ running time, by the treadmill's own clock. The countdown, the time after Stop w
 3 seconds between two readings add nothing. To correct it, walk or measure a known distance and set the factor in
 `config.toml`; it applies to later workouts, and never changes a speed that is sent or shown. Older CSVs stay as they
 are, and hold all it takes to work out their distance again.
+
+**A lost connection leaves a gap in the distance.** What the belt does without a connection is not known, so nothing is
+added to the distance or the running time. Unless the treadmill was last known to be at rest, the `disconnect` row says
+so, and so do the results after the run and in `workout-end`, with how often and for how long in all. A gap lasts until
+the app was connected again or the run ended. With `kind = "none"` there is no word of it.
 
 ```toml
 [workouts]

@@ -35,6 +35,11 @@ DISCONNECT = "disconnect"  # recorded only when nobody asked for it
 _RUNNING = fitshow.STATES[fitshow.RUNNING]
 _STARTED = (fitshow.STATES[fitshow.COUNTDOWN], _RUNNING)
 _STOPPED = tuple(fitshow.STATES[c] for c in (fitshow.STOPPING, fitshow.ENDED, fitshow.IDLE))
+_RESTING = tuple(fitshow.STATES[c] for c in (fitshow.ENDED, fitshow.IDLE))
+_GAP = (
+    "the distance and the running time have a gap from here until the app is connected again: "
+    "the belt may be moving, and nothing is counted"
+)
 _NOT_LOGGED = ("question", "answer")
 _ECHOES = ("-> ", "<- ")  # messages that show a frame
 _FORMULA = ("=", "+", "-", "@")
@@ -106,6 +111,9 @@ class Workout:
         self.speeds = {YES: 0, NO: 0, INTERRUPTED: 0}
         self.stop_delays: list[float] = []  # ms
         self.drops = 0
+        self.gaps = 0  # drops while the belt may have been moving: the distance lacks what it did then
+        self._gap_s = 0.0  # of those that are over
+        self._gap_since: float | None = None
         self._run = 1
         self._pending: list[_Sent] = []
         self._rows: list[Row] = []
@@ -143,6 +151,7 @@ class Workout:
             if extra.get("stop_confirmed"):  # such as a Stop on a belt that was at rest: no new state came
                 self._accept("stop", at, timed=False)
             self._cut_short(at)
+            self._gap_over(at)
             self._row(at, "run-end", detail=_fields(extra))
         elif kind not in _NOT_LOGGED:
             self._other(at, kind, channel, data, extra)
@@ -156,6 +165,7 @@ class Workout:
 
     def end(self, at: float) -> list[Row]:
         self._cut_short(at)
+        self._gap_over(at)
         if self.began is not None:
             self.ended = at
             self._row(at, "workout-end", detail=" ".join(self.summary(at)))
@@ -176,11 +186,20 @@ class Workout:
             stops = "Stop: not sent"
         length = minutes(self._length(self.ended or now))
         kind = {ESTIMATE: " (estimate)", TREADMILL: " (treadmill)"}.get(self._settings.distance, "")
+        gap = []
+        if self.gaps:
+            lasted = self._gap_s + (0 if self._gap_since is None else max(0.0, now - self._gap_since))
+            times = "once" if self.gaps == 1 else f"{self.gaps} times"
+            gap = [
+                f"The distance and the running time have a gap: the connection was lost {times} while the belt may have "
+                f"been moving, for {minutes(lasted)} in all, and nothing was counted then."
+            ]
         return [
             f"{speeds}.",
             f"{stops}.",
             f"Length {length}, connection lost {self.drops} time{'' if self.drops == 1 else 's'}.",
             f"Running time {minutes(self.running_s)}, distance{kind} {metres(self.distance_m)}.",
+            *gap,
         ]
 
     # --- each kind of record ---
@@ -191,6 +210,8 @@ class Workout:
             self.began = at
             self._row(at, "workout-start")
             self._row(at, "run-start")
+        if name == "start":
+            self._rests = False  # whatever it reported before
         if self.began is None:
             return  # a Stop before any start
         if name == "stop":
@@ -238,6 +259,7 @@ class Workout:
 
     def _state_changed(self, at: float, state: str) -> None:
         self._state = state
+        self._rests = state.startswith(_RESTING)
         self._row(at, "state")
         if state.startswith(_STARTED):
             self._accept("start", at)
@@ -247,16 +269,28 @@ class Workout:
     def _other(
         self, at: float, kind: str, channel: str | None, data: bytes | None, extra: dict[str, object]
     ) -> None:
-        cells = {}
+        cells, remark = {}, None
         if kind == DISCONNECT:
             self._cut_short(at)
+            if self.began is not None and not self._rests and self._settings.distance != NO_DISTANCE:
+                remark = _GAP
+                self._gap_over(at)
+                self.gaps, self._gap_since = self.gaps + 1, at
             self._forget_connection()
             self.drops += self.began is not None
+        elif kind == "reconnect-result" and extra["connected"]:
+            self._gap_over(at)
         elif kind == "write-failed":
             name, kmh = _named(data)
             cells = {"command": name, "command_speed_kmh": _speed(kmh)}
         raw = None if data is None else data.hex(" ")
-        self._row(at, kind, detail=_fields({"channel": channel, "bytes": raw, **extra}), **cells)
+        self._row(at, kind, detail=remark or _fields({"channel": channel, "bytes": raw, **extra}), **cells)
+
+    def _gap_over(self, at: float) -> None:
+        """Connected again, or the run ended."""
+        if self._gap_since is not None:
+            self._gap_s += max(0.0, at - self._gap_since)
+            self._gap_since = None
 
     # --- results ---
 
@@ -284,6 +318,7 @@ class Workout:
 
     def _forget_connection(self) -> None:
         self._state = ""  # in words, as long as it is known
+        self._rests = False  # the belt is known to stand still
         self._set_kmh: float | None = None
         self._last: _Reading | None = None
 
