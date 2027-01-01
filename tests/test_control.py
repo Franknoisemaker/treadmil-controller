@@ -790,20 +790,23 @@ async def test_ctrl_c_again_while_stop_is_repeated(r):
     await r.moving()
     r.c.owner_stop(time.monotonic())
     began = time.monotonic()
-    pressed = 1
+    written, cut_off = 0, False  # the first Stop serves the press above and the first one below
     while PULL_THE_PLUG not in r.said:  # pressing again and again does not put the advice off
         assert time.monotonic() - began < 2
         n = len(r.sim.writes)
         r.c.owner_stop(time.monotonic())
-        pressed += 1
         await r.until(lambda: not r.c._stop_due or not r.sim.connected)
-        if not r.sim.connected:
-            break  # the advice came, and the plug was pulled, just now
+        if r.c._stop_due:
+            cut_off = True  # the advice came, and the plug was pulled, before this press was written
+            break
         assert r.sim.writes[n] == STOP
+        written += 1
         await asyncio.sleep(0.01)
     await r.c.finish()
     timed = [e["since_stop_ms"] for e in r.stops() if "since_stop_ms" in e]
-    assert pressed - 1 <= len(timed) <= pressed and max(timed) < 500
+    # A write that was about to begin as the connection dropped is still recorded.
+    assert len(timed) == written or (cut_off and len(timed) == written + 1)
+    assert max(timed) < 500
 
 
 @scenario(timeouts={"watch_time": 0.3})

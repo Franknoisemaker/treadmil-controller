@@ -1,0 +1,374 @@
+"""The runs behind a window: a thread of their own, keys in, messages and readings out.
+
+No Qt in here. The window calls the methods of `Panel` from its thread and never waits for
+the treadmill; the run never waits for the window. So a window that is busy, hidden or
+broken cannot hold up Stop, which is written from the run's thread.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from treadmill import session
+from treadmill.control import Link
+from treadmill.run import CONNECTING, LOST, RECONNECTING, Readings, Run
+from treadmill.session import STOP_KEY, OnKey
+from treadmill.terminal import FASTER_KEY, KEYS, RECONNECT_KEY, SLOWER_KEY, START_KEY
+
+NO_CONNECTION = "There is no connection to the treadmill, so nothing was sent, and it is not remembered."
+STOP_NOT_SENT = "NOT CONNECTED, so Stop was not sent. The app cannot stop the belt now. If it moves, pull the power plug."
+LATE = 1.0  # seconds; an older Start or Faster is not carried out: nobody expects the belt to move any more
+TOO_LATE = f"That press was more than {LATE:g} s ago, so it came too late and nothing was sent. Press again if you still want it."
+# What the run says for a terminal, and what is true in a window instead.
+_IN_A_WINDOW = {
+    "or Ctrl-C to leave": "or close the window to leave",
+    "Ctrl-C then leaves the app": "closing the window then leaves the app",
+    "it is sent if you press Space or Ctrl-C. To leave without it, pull the power plug": (
+        "it is sent if you press Space. Closing the window sends it only if this run started the belt. "
+        "To leave without it then, pull the power plug"
+    ),
+    "Ctrl-C only leaves the app": "closing the window only leaves the app",
+    "the app then ends and sends nothing more": "the run then ends and sends nothing more",
+}
+CLOSED_EARLY = "the window was closed before the app connected"
+
+
+@dataclass(frozen=True)
+class RunView:
+    """One run, as far as the window shows it. Made on the run's thread."""
+
+    readings: Readings
+    connecting: bool = True
+    started: bool = False  # start was sent
+    stopping: bool = False  # Stop is being sent or followed
+    ended: bool = False  # nothing but Stop is sent any more
+
+
+@dataclass(frozen=True)
+class View:
+    """Everything the window shows, apart from the messages."""
+
+    run: RunView
+    over: bool  # the run has ended and the treadmill is disconnected
+    stop_confirmed: bool  # of a run that is over: by the treadmill or the owner
+    can_go_again: bool
+    leaving: bool
+    alert: str  # the latest advice to pull the plug, and the latest such warning; empty: none
+
+
+NOTHING_YET = RunView(Readings("unknown", None, None, None, None, False))
+
+
+def in_a_window(text: str) -> str:
+    for terminal, window in _IN_A_WINDOW.items():
+        text = text.replace(terminal, window)
+    return text
+
+
+class WindowRun(Run):
+    """A run that a window drives: it can be left without anybody at a terminal."""
+
+    closed_unstarted = False  # the owner left, and there was nothing to stop
+
+    def stop(self, asked_at: float) -> None:
+        if self._connection == CONNECTING:
+            self._say(STOP_NOT_SENT)
+        super().stop(asked_at)
+
+    def leave_window(self, asked_at: float) -> None:
+        """Close, quit or a signal: stop first if this run sent start or Stop, and else just end."""
+        if self._connection in (LOST, RECONNECTING):
+            self.leave()
+            return
+        self._terminal_closed = True  # a drop from now on ends the run: nobody will reconnect
+        if self._started_or_stopping:
+            self.owner_stop(asked_at)
+        else:
+            if not self.controller.has_ended and not self.earlier_trouble:
+                self.closed_unstarted = True
+            self.controller.stop_without_start = False
+            self.controller.owner_stop(asked_at)
+
+    def window_failed(self, asked_at: float, reason: str) -> None:
+        """The window's own code raised. Without a connection the run goes on: nothing can be sent."""
+        if self._connection in (LOST, RECONNECTING):
+            return
+        c = self.controller
+        if self._start_asked or c.start_attempted or c.stop_begun:
+            c.request_stop(asked_at, reason)
+        else:  # after a reconnect too: `finish` sends Stop, unless the treadmill is known to be stopping or at rest
+            c._end(reason)  # not as the owner's Stop: theirs must still work after this
+
+    def record_error(self, text: str, traceback: str) -> None:
+        self._record("window-error", error=text, traceback=traceback)
+
+    @property
+    def _started_or_stopping(self) -> bool:
+        return self.controller.started_in_this_run or self.controller.stop_begun
+
+    @property
+    def stop_confirmed(self) -> bool:
+        stop = self.controller.stop_result
+        return bool(stop and stop.confirmed) or self.controller.standstill_confirmed
+
+    @property
+    def nothing_to_stop(self) -> bool:
+        return not self._started_or_stopping and not self.earlier_trouble
+
+    def view(self) -> RunView:
+        c = self.controller
+        return RunView(
+            self.readings(), connecting=self._connection == CONNECTING, started=c.started_in_this_run,
+            stopping=c.stop_begun, ended=c.has_ended,
+        )
+
+    def _is_connected(self, c) -> None:
+        super()._is_connected(c)
+        self._changed()
+
+
+class _Messages:
+    """What `launch` prints to; the panel keeps the messages."""
+
+    def __init__(self, say: session.Say) -> None:
+        self.put = say
+
+    def close(self, timeout: float | None = None) -> bool:
+        return True
+
+
+class Panel:
+    """Runs on one treadmill, one after the other, until the owner leaves.
+
+    Everything public may be called from any thread, and returns at once, except `join`.
+    """
+
+    def __init__(
+        self, link: Link, *, cap: float, recordings: Path, simulate: str | None = None, **timeouts: float
+    ) -> None:
+        self._link, self.cap, self._recordings = link, cap, recordings
+        self.simulated, self.simulate = link.simulated, simulate
+        self._timeouts = timeouts
+        # Guards what follows. Held only for a moment, and never while anything is waited for.
+        self._lock = threading.RLock()
+        self._decided = threading.Condition(self._lock)  # the owner leaves, or wants a new run
+        self._on_key: OnKey | None = None  # of the current run, while it takes keys
+        self._loop: asyncio.AbstractEventLoop | None = None  # of the current run, while it can be reached
+        self._run: WindowRun | None = None
+        self._leaving = self._again = False
+        self._failed = False  # the window did
+        self._code = 0  # the worst so far
+        self._runs = 0
+        self._view = View(NOTHING_YET, False, False, False, False, "")
+        self._plug = self._warning = ""  # the two parts of the alert
+        self._messages: deque[str] = deque()
+        self._farewell: deque[str] = deque()  # what was said since the owner left
+        self._reported: set[tuple[int, str]] = set()  # errors of the window, by run
+        # Not a daemon: whatever becomes of the window, Python waits until the belt was stopped.
+        self._thread = threading.Thread(target=self._work, name="treadmill-runs", daemon=False)
+
+    def start(self) -> None:
+        """Connect, and begin the first run."""
+        self._thread.start()
+
+    # --- the owner's actions ---
+
+    def press(self, key: str, at: float) -> None:
+        """The same as that key in the terminal; `at` is the `time.monotonic()` of the press."""
+        if key in (START_KEY, FASTER_KEY) and time.monotonic() - at > LATE:
+            self.say(TOO_LATE)
+            return
+        with self._lock:
+            if self._on_key:
+                self._on_key(key, at)
+                return
+        self.say(STOP_NOT_SENT if key == STOP_KEY else NO_CONNECTION)
+
+    def new_run(self) -> None:
+        with self._lock:
+            if self._view.can_go_again and not self._leaving:
+                self._again = True
+                self._decided.notify_all()
+                return
+        self.say("A new run is only possible once the last one has ended and its stop was confirmed.")
+
+    def leave(self, at: float) -> None:
+        """Stop the belt if need be, and end everything. Again, it is as Ctrl-C again in the terminal."""
+        with self._lock:
+            self._leaving = True
+            self._view = replace(self._view, leaving=True, can_go_again=False)
+            self._decided.notify_all()
+            self._post(lambda run: run.leave_window(at))
+
+    def window_failed(self, error_name: str, at: float) -> None:
+        """Stop the belt, because the window's own code raised."""
+        with self._lock:
+            self._failed = True
+            self._post(lambda run: run.window_failed(at, f"an error in the window: {error_name}"))
+
+    def report_error(self, text: str, traceback: str) -> bool:
+        """Record and show an error of the window; False if this run has had the same one."""
+        with self._lock:
+            if (self._runs, text) in self._reported:
+                return False
+            self._reported.add((self._runs, text))
+            self._post(lambda run: run.record_error(text, traceback))
+        self.say(text, shown_only=True)
+        return True
+
+    def _post(self, action: Callable[[WindowRun], None]) -> None:
+        """Have the current run, if any, do it on its own thread. The lock is held, so its loop still runs."""
+        if self._loop:
+            self._loop.call_soon_threadsafe(action, self._run)
+
+    # --- what the window shows ---
+
+    def view(self) -> View:
+        with self._lock:
+            return replace(self._view, alert="\n".join(filter(None, (self._plug, self._warning))))
+
+    def messages(self, limit: int) -> list[str]:
+        """The next ones, each once."""
+        return _take(self._messages, limit)
+
+    def farewell(self) -> list[str]:
+        """What was said since the owner left, each once: the window may be gone before it is read."""
+        return _take(self._farewell)
+
+    @property
+    def started(self) -> bool:
+        return self._thread.ident is not None
+
+    @property
+    def done(self) -> bool:
+        """Nothing is left running."""
+        return self.started and not self._thread.is_alive()
+
+    @property
+    def exit_code(self) -> int:
+        return 1 if self._failed else self._code
+
+    def join(self, timeout: float | None = None) -> bool:
+        self._thread.join(timeout)
+        return self.done
+
+    def say(self, text: str, shown_only: bool = False) -> None:
+        text = in_a_window(text)
+        with self._lock:
+            self._messages.append(text)
+            if self._leaving and not shown_only:
+                self._farewell.append(text)
+            if "PULL THE POWER PLUG" in text:
+                self._plug = text
+            elif text.startswith("WARNING") and "pull the power plug" in text.lower():
+                self._warning = text
+
+    # --- the runs' thread ---
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                if self._leaving:
+                    return
+                self._again, self._run = False, None
+                self._runs += 1
+                self._view = View(NOTHING_YET, False, False, False, False, "")
+            try:
+                code = self._one_run()
+            except BaseException as e:  # the window must learn of it, and can still be closed
+                code = 1
+                self.say(f"The run failed: {session.describe(e)}")
+            with self._lock:
+                self._code = max(self._code, code)
+                self._run_is_over()
+                while not (self._leaving or self._again):
+                    self._decided.wait()
+
+    def _run_is_over(self) -> None:
+        run = self._run
+        confirmed = run is not None and run.stop_confirmed
+        settled = confirmed or run is None or run.nothing_to_stop
+        if settled:
+            self._plug = self._warning = ""
+        last = run.view() if run else NOTHING_YET
+        self._view = replace(
+            self._view, run=last, over=True, stop_confirmed=confirmed, can_go_again=settled and not self._leaving
+        )
+
+    def _one_run(self) -> int:
+        about = {"command": "window", "cap_kmh": self.cap}
+        if self.simulate:
+            about["simulate"] = self.simulate
+        return session.launch(
+            self._main, simulated=self.simulated, recordings=self._recordings,
+            printer=lambda: _Messages(self.say), prefix="run", complain=self.say,
+            intro=[
+                f"Keys: {KEYS}. Closing the window stops too. Stop ends the run.",
+                f"Each {FASTER_KEY} or {SLOWER_KEY} changes the speed by 0.2 km/h, from 1.6 up to the cap of "
+                f"{self.cap:g} km/h.",
+                f"If the connection drops: {RECONNECT_KEY} reconnects, closing the window leaves. "
+                "Meanwhile the app cannot stop the belt.",
+                "The speed shown is the one the treadmill is set to, not what the belt does.",
+            ],
+            about=about,
+        )
+
+    async def _main(self, record: Callable[..., None], say: session.Say) -> int:
+        def note(kind: str, *args: object, **fields: object) -> None:
+            if kind == "end" and run.closed_unstarted:
+                fields["exit"] = 0
+            record(kind, *args, **fields)
+
+        def show() -> None:
+            view = run.view()
+            with self._lock:
+                self._view = replace(self._view, run=view)
+
+        run = WindowRun(self._link, self.cap, record=note, say=say, on_change=show, **self._timeouts)
+        actions = {
+            START_KEY: run.start, FASTER_KEY: run.faster, SLOWER_KEY: run.slower, RECONNECT_KEY: run.reconnect,
+        }
+
+        def on_key(key: str) -> None:
+            actions[key]()
+            show()
+
+        with self._lock:
+            self._run = run
+            left = self._leaving
+            if not left:
+                self._loop = asyncio.get_running_loop()
+        if left:
+            record("end", outcome=CLOSED_EARLY, stop="not sent", stop_confirmed=False, stop_confirmed_by=None, exit=0)
+            return 0
+        try:
+            code = await run.conduct(self._keyboard, on_key)
+        finally:
+            with self._lock:
+                self._loop = None
+            run.on_change = lambda: None
+        return 0 if run.closed_unstarted else code
+
+    @contextmanager
+    def _keyboard(self, on_key: OnKey) -> Iterator[bool]:
+        with self._lock:
+            self._on_key = on_key
+        try:
+            yield True
+        finally:
+            with self._lock:
+                self._on_key = None
+
+
+def _take(items: deque[str], limit: int | None = None) -> list[str]:
+    taken: list[str] = []
+    while items and (limit is None or len(taken) < limit):
+        taken.append(items.popleft())
+    return taken

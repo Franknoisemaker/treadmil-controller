@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Control a FitShow FS-9f1b07 treadmill over Bluetooth LE from a Mac"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["bleak"]
+dependencies = [
+    "bleak",
+    "pyside6-essentials>=6.11,<6.12",
+]
 
 [project.scripts]
 treadmill = "treadmill.cli:main"

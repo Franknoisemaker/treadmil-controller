@@ -1,9 +1,10 @@
-"""Command line: `treadmill scan`, `listen`, `run`, `belt-test` and `fitshow-status`.
+"""Command line: `treadmill scan`, `listen`, `run`, `window`, `belt-test` and `fitshow-status`.
 
 `scan` and `listen` never write to a treadmill characteristic: reading values
 and subscribing to notifications ask the device for nothing. `run` and
 `belt-test` send commands, to a simulated treadmill unless `--real` is given and
-confirmed; they all go through `control.Controller`. `fitshow-status` can send two questions and
+confirmed; they all go through `control.Controller`. `window` is a `run` in a window, for now only
+on a simulated treadmill. `fitshow-status` can send two questions and
 no command, to a simulated treadmill unless `--real` is given and confirmed.
 """
 
@@ -369,9 +370,32 @@ def cmd_run(args: argparse.Namespace) -> int:
             return 1
         link = BleakLink(device.address)
     else:
-        too_fast = _NOT_FOR_TOO_FAST if args.simulate == "too-fast" else {}
-        link = SimulatedTreadmill(**{**LIKE_REAL, **SIMULATED[args.simulate], **too_fast})
+        link = _simulated_for_a_run(args.simulate)
     return terminal.run(link, cap=cap, recordings=args.recordings, simulate=args.simulate)
+
+
+def _simulated_for_a_run(simulate: str | None) -> SimulatedTreadmill:
+    too_fast = _NOT_FOR_TOO_FAST if simulate == "too-fast" else {}
+    return SimulatedTreadmill(**{**LIKE_REAL, **SIMULATED[simulate], **too_fast})
+
+
+def cmd_window(args: argparse.Namespace) -> int:
+    if _load(args.config) is None:
+        return 1
+    try:
+        cap = load_speed_cap(args.config)
+    except (ftms.LimitError, ConfigError) as e:
+        print(f"{e}. Nothing was sent.")
+        return 1
+    try:
+        from treadmill import window  # only here: nothing else needs PySide6
+    except ImportError as e:
+        print(f"The window needs PySide6, which cannot be loaded: {e}.")
+        print("Install it with `uv sync`. The other commands, such as `treadmill run`, work without it.")
+        return 1
+    return window.run(
+        _simulated_for_a_run(args.simulate), cap=cap, recordings=args.recordings, simulate=args.simulate
+    )
 
 
 def cmd_fitshow_status(args: argparse.Namespace) -> int:
@@ -445,6 +469,16 @@ def build_parser() -> argparse.ArgumentParser:
     pick.add_argument("--name", help="with --real: pick by exact name, e.g. LJJ-071B9F")
     common(p_run)
     p_run.set_defaults(func=cmd_run)
+
+    p_window = sub.add_parser("window", help="drive a run from a window, on a simulated treadmill")
+    p_window.add_argument(
+        "--simulate",
+        choices=simulations,
+        help="a simulated treadmill that misbehaves; without this, it behaves as the real one did",
+    )
+    p_window.add_argument("--recordings", type=Path, default=Path("recordings"), help="folder for the recordings")
+    p_window.add_argument("--config", type=Path, default=DEFAULT_PATH, help="config file (default config.toml)")
+    p_window.set_defaults(func=cmd_window)
 
     p_belt = sub.add_parser("belt-test", help="start, set a speed, hold it and stop, on a simulated treadmill")
     p_belt.add_argument("--speed", type=float, help=f"km/h, in steps of 0.1, from {ftms.MIN_KMH} (default {DEFAULT_SPEED})")

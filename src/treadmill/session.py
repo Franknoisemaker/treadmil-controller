@@ -402,12 +402,16 @@ def launch(
     intro: list[str],
     about: dict[str, object],
     prefix: str = "belt-test",
+    complain: Say = print,
 ) -> int:
-    """Run `main(record, say)` with its recording and output; returns the exit code."""
+    """Run `main(record, say)` with its recording and output; returns the exit code.
+
+    `complain` is told why there is no recording, and so no run.
+    """
     try:
         recorder = Recorder(recordings, simulated, prefix=prefix, **about)
     except RecordingError as e:
-        print(e)
+        complain(str(e))
         return 1
     # Printed from another thread: a paused terminal must not hold up Stop.
     output = printer()

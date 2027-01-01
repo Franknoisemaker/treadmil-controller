@@ -2,7 +2,7 @@
 
 Drives a FitShow treadmill (the owner's unit: `FS-9f1b07` in the FitShow app, advertising as `LJJ-071B9F`) over Bluetooth LE from a Mac. The app
 finds the treadmill, shows its GATT layout and prints the raw frames it sends. You can drive
-a whole **run** with single keys, and there is a **belt test** (start, set a speed, hold,
+a whole **run** with single keys or from a [window](#a-run-in-a-window), and there is a **belt test** (start, set a speed, hold,
 stop). Both use a simulated treadmill by default, where nothing can move. `scan` and `listen` never send a command.
 
 ## Install
@@ -10,7 +10,7 @@ stop). Both use a simulated treadmill by default, where nothing can move. `scan`
 Needs [uv](https://docs.astral.sh/uv/) (it fetches Python 3.11+ if needed).
 
 ```sh
-uv sync          # installs bleak and pytest into .venv
+uv sync          # installs bleak, PySide6 and pytest into .venv
 uv run pytest    # runs the tests; no treadmill needed
 ```
 
@@ -141,6 +141,53 @@ connections of the run. These lines are about the connection, each with its time
 The last line, `end`, holds the readings of the last connection that worked. For each speed
 command, `treadmill.recording.speed_changes` tells whether the treadmill reported that speed
 within 5 seconds and kept it until the next command.
+
+## A run in a window
+
+```sh
+uv run treadmill window                            # a simulated treadmill that behaves as the real one did
+uv run treadmill window --simulate stays-stopping  # or any other that `run` can simulate
+```
+
+The window drives the same run as `treadmill run`, with the same steps, limits, warnings and recording
+(`"command": "window"` in its first line). For now it works **only on a simulated treadmill**:
+it has no way to reach the real one. `--recordings` and `--config` work as for `run`.
+
+- **Stop** is the big red button. It acts as soon as the mouse button goes down. While the window is in front,
+  **Space** is always Stop too, whichever button is selected. With another app in front, no key reaches it.
+- The letters `s`, `u`, `d`, `y` and `r` do the same as in the terminal; the buttons show theirs, except
+  `r` (reconnect), which has no button yet. A Start or Faster that reaches the app more than a second late,
+  because the window did not respond, is not carried out, and the app says so.
+- At the top are the state, the speed the treadmill is **set to**, the time, and a speed that still waits
+  to be sent. What is not known yet says "unknown". All messages are at the bottom, and can be scrolled back to.
+- A warning to **pull the power plug** stands on yellow until the run has ended and the stop was confirmed. Milder
+  advice about the plug, such as a normal stop gives too, is only among the messages.
+- When the treadmill stays on "stopping", the button **The belt stands still** appears below Stop. It does the
+  same as `y`.
+- **New run**, after a run has ended and its stop was confirmed, connects again and begins at the slowest speed.
+  The belt starts only when you press Start. Each run has its own recording.
+
+**Leaving**: close the window, quit, press Ctrl-C in the terminal, or close the terminal. If start was sent, the app
+sends Stop first, and the window stays open until the treadmill or you confirmed the stop, or the connection dropped. Unlike
+`run`, it never gives up waiting by itself, also after the terminal was closed: the window is still there
+to confirm in. If nothing was started, it closes at once and sends nothing. What was said while closing
+is also printed in the terminal, as it comes up.
+
+A window that is busy or hangs does not delay Stop: the treadmill is driven apart from it, and Ctrl-C works even
+then. The one exception is a window that hangs for good on a treadmill that stays on "stopping": nobody can confirm
+the standstill there, so only pulling the plug ends the app, because the connection then drops. macOS may slow
+down an app whose window is hidden or covered; that has not been tried yet, so keep the window visible.
+
+If the window's own code fails, the app sends Stop if this run may have started the belt, and shows and prints the
+error. During a run it also records it, as `window-error`.
+
+**Exit code**: that of the worst run, as for `run`; a run that you closed before starting anything counts as 0,
+unless its connection was lost.
+It is 1 after an error in the window, and when the window still hangs 5 seconds after everything else is over:
+the app is then ended without it.
+
+The window needs PySide6 (`uv sync` installs it). All other commands work without it. It is kept below 6.12,
+because later versions no longer install on macOS 13.
 
 ## Belt test
 

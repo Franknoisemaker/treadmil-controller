@@ -55,3 +55,4 @@ Only the owner can do this one, at the treadmill: first beside the belt with the
 - Open question: which physical stop can the owner reach from the belt? The plug is out of reach (owner, 2026-12-31; see Epic 2's Notes). It is settled and tried before criterion 4.
 - The first real run of 2.3 from the terminal comes before this. What it already settled, such as the tape at 3.2 km/h and Stop during the countdown, need not be repeated.
 - High risk: someone is on the belt. Extra check: criteria 1 and 2.
+- From 3.1, never tried on the real display: that Start works and since_stop_ms is plausible with real mouse and key event times, that Cmd-Q sends Stop first, and App Nap with the window hidden or covered.
