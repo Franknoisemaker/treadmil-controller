@@ -3,9 +3,9 @@ id: 4
 type: story
 title: "The owner reconnects after the link drops"
 parent: epic-drive-the-treadmill
-covers: [R7, R8]
+covers: [R3, R7, R8]
 after: [3]
-refined: false
+refined: true
 hitl: false
 risk: medium
 ---
@@ -64,6 +64,12 @@ Without a connection the app cannot stop the belt, so a dropped link must never 
    **Then** its recording holds the time of the drop, of each attempt to reconnect and of its result
    **And** an unplanned drop can be told apart from the owner leaving
 
+9. **A closed terminal does not keep the app running for ever** (R3)
+   **Given** a run or belt test whose terminal was closed, so that nobody can press a key
+   **When** Stop was accepted and the treadmill still reports "stopping" one minute later
+   **Then** the app ends, lets go of the Bluetooth connection and lets the Mac sleep again
+   **And** it sends nothing more, and the recording says that the stop was not confirmed
+
 ## Boundaries
 
 - Must not connect to the real treadmill during the build or in any test (epic C4).
@@ -80,7 +86,8 @@ Without a connection the app cannot stop the belt, so a dropped link must never 
 ## Notes
 
 - Decision: 2026-12-30 — if the belt is still moving after a reconnect, the app gives control back to the owner and does not stop it (owner).
-- Assumption: this also holds when the owner's Stop was not confirmed before the drop: the app says so, and the owner presses Stop again.
+- Decision: 2026-12-31 — after the terminal was closed and the treadmill stays on "stopping", the app ends by itself after a minute and sends nothing more (owner). This settles DW-9.
+- Decision: 2026-12-31 — this also holds when the owner's Stop was not confirmed before the drop (owner): the app says so, and the owner presses Stop again.
 - From 2.2: on 2026-12-30 the belt still ran 60 seconds after Bluetooth went off, and the treadmill accepted a new connection.
-- Assumption: "at once" in R7 means within 1 second of macOS reporting the drop, and 5 seconds without data counts as silent.
-- From 2.3: a run sends speeds only after its own start, because the write point needs one. After a reconnect to a belt that still runs, the speed keys are therefore refused and only Stop is sent; 2.4 decides how the owner gets speed control back. A drop is recorded as 'disconnect'.
+- Decision: 2026-12-31 — "at once" in R7 means within 1 second of macOS reporting the drop, and 5 seconds without data counts as silent.
+- From 2.3: a run sends speeds only after its own start, because the write point needs one. After a reconnect to a belt that still runs, the speed keys are therefore refused and only Stop is sent; This ticket changes that: after a reconnect to a moving belt the speed keys work again without a new start (requirement 5). A drop is recorded as 'disconnect'.

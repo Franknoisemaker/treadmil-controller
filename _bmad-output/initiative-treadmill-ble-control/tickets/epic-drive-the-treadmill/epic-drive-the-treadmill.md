@@ -70,7 +70,9 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 
 ## Notes
 
-- Open question: can the owner reach the power plug while running on the belt, or is another physical stop needed? The owner settles this before the first workout; no ticket waits for it.
+- Finding: 2026-12-31 — the owner cannot reach the power plug while walking on the belt.
+- Open question: which physical stop can the owner reach from the belt, for example a rated switched extension lead or remote-controlled socket? It is settled, and tried on the moving belt, before anyone walks on it; no ticket waits for it.
+- Decision: 2026-12-31 — when the terminal was closed and the treadmill stays on "stopping", the app ends by itself after a minute and sends nothing more (owner). Built in 2.4.
 - Decision: 2026-12-27 — replanned around FTMS without incline after story 1.1's hardware findings.
 - Decision: 2026-12-27 — the rehearsal (2.1) comes before the belt test (2.2), because the test needs the speed cap and Stop in place. 2.3 and 2.4 wait for the test's recording.
 - Decision: 2026-12-27 — 2.4 follows 2.3 because both change the same connection and command code.
