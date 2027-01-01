@@ -5,14 +5,17 @@ import contextlib
 import json
 import threading
 import time
+from dataclasses import replace
 
 import pytest
+from bleak.exc import BleakBluetoothNotAvailableError, BleakBluetoothNotAvailableReason
 
 from treadmill import cli, fitshow, panel, terminal
 from treadmill.control import CANNOT_STOP, ENDS_THE_CONNECTION, MAY_RESTART, NOT_CONFIRMED, OFFER_STANDSTILL
+from treadmill.devices import Device
 from treadmill.fitshow import QUESTIONS, START, STOP
 from treadmill.panel import Panel
-from treadmill.run import HOW_TO_GO_ON
+from treadmill.run import CHECK_BEFORE_RECONNECT, HOW_TO_GO_ON
 from treadmill.simulator import NEVER, SimulatedTreadmill
 
 FAST = dict(
@@ -39,6 +42,47 @@ def recordings(folder):
 
 def commands(entries):
     return [bytes.fromhex(e["bytes"]) for e in entries if e["kind"] == "command"]
+
+
+LIKELY, OTHER = Device("LJJ-071B9F", "ADDR-1"), Device("Headphones", "ADDR-2")
+
+
+class NotSimulated(SimulatedTreadmill):
+    """A stand-in for the real treadmill."""
+
+    simulated = False
+
+
+class Real:
+    """Stand-ins for the scan and the links; `treadmill` is what a panel gets."""
+
+    def __init__(self, *results, **faults):
+        self.results = list(results) or [[LIKELY, OTHER]]  # of each scan, the last one again and again; or errors
+        self.faults = faults
+        self.scans, self.linked, self.sims = 0, [], []
+        self.hangs = False  # the scan never answers
+        self.scanning = threading.Event()
+        self.treadmill = panel.RealTreadmill(
+            scan=self.scan, scan_time=0.1, link_to=self.link_to, is_likely=lambda d: d.name == LIKELY.name,
+            close_other_apps=cli.CLOSE_OTHER_APPS, conditions=cli.RUN_SAFETY_CONDITIONS,
+            details=tuple(cli._run_details(10.0)), confirmation=cli.CONFIRMATION,
+        )
+
+    async def scan(self):
+        self.scans += 1
+        self.scanning.set()
+        if self.hangs:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0.02)
+        result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def link_to(self, address):
+        self.linked.append(address)
+        self.sims.append(NotSimulated(**{**cli.LIKE_REAL, "tick": 0.02, "latency": 0, **self.faults}))
+        return self.sims[-1]
 
 
 class Driven:
@@ -663,3 +707,285 @@ def test_stop_still_works_after_an_error_on_a_belt_not_yet_known_to_run(driven):
         assert time.monotonic() - began < 2
     d.sim.quiet.clear()
     assert d.code() == 1
+
+
+# --- the stage before a run on the real treadmill ---
+
+
+@pytest.fixture
+def staged(driven):
+    """A panel for the real treadmill, its first scan finished unless it hangs."""
+
+    def make(*results, hangs=False, **faults):
+        real = Real(*results, **faults)
+        real.hangs = hangs
+        d = driven(link=real.treadmill)
+        d.real = real
+        if hangs:
+            assert real.scanning.wait(5)
+        else:
+            d.until(lambda: not d.panel.view().scan.running)
+        return d
+
+    return make
+
+
+def not_connected(d):
+    return d.real.linked == [] and not d.folder.exists()
+
+
+def test_the_first_scan_begins_by_itself_and_connects_to_nothing(staged):
+    d = staged()
+    v = d.panel.view()
+    assert v.choosing and d.panel.choosing and not d.panel.simulated
+    assert v.scan.devices == (LIKELY, OTHER) and v.scan.problem == "" and not v.can_go_again
+    time.sleep(0.1)
+    assert d.real.scans == 1 and not_connected(d)
+
+
+def test_a_simulated_panel_can_choose_nothing(driven):
+    d = driven()
+    d.ready()
+    assert not d.panel.choosing and d.panel.simulated
+    d.panel.scan_again(), d.panel.another_treadmill()
+    assert d.panel.connect(LIKELY, cli.CONFIRMATION) is False
+    d.press(" ")
+    d.until(lambda: d.over)
+    d.panel.another_treadmill(), d.panel.scan_again()
+    assert d.panel.connect(LIKELY, cli.CONFIRMATION) is False and not d.panel.choosing
+    assert d.panel._link is d.sim
+
+
+@pytest.mark.parametrize(
+    "typed", ["", "The belt may move", " the belt may move", "the belt may move ", "the belt may move\n", "the\xa0belt may move", "y"]
+)
+def test_only_the_exact_text_connects(staged, typed):
+    d = staged()
+    assert d.panel.connect(LIKELY, typed) is False
+    assert "Not confirmed" in d.all()[-1]
+    time.sleep(0.05)
+    assert not_connected(d) and d.panel.choosing
+    assert d.panel.connect(LIKELY, cli.CONFIRMATION) is True
+    assert not d.panel.choosing and not d.panel.view().over
+    d.ready()
+    assert d.real.linked == ["ADDR-1"] and d.real.sims[0].commands == []
+    assert d.heard("REAL treadmill") and d.last[0]["simulated"] is False
+    # Once: a second press of the same button does nothing.
+    assert d.panel.connect(LIKELY, cli.CONFIRMATION) is False and d.real.linked == ["ADDR-1"]
+
+
+def test_nothing_else_begins_a_run(staged):
+    d = staged()
+    for key in "sudry ":
+        d.press(key)
+        assert d.all()[-1] == (panel.STOP_NOT_SENT if key == " " else panel.NO_CONNECTION)
+    d.panel.new_run()
+    assert "No treadmill is chosen" in d.all()[-1]
+    d.panel.another_treadmill()
+    assert "only be chosen once" in d.all()[-1]
+    time.sleep(0.05)
+    assert not_connected(d) and d.panel.choosing and d.real.scans == 1
+
+
+def test_only_a_device_of_the_latest_finished_scan(staged):
+    d = staged([LIKELY], [OTHER])
+    assert d.panel.connect(OTHER, cli.CONFIRMATION) is False and d.all()[-1] == panel.NOT_IN_THE_SCAN
+    d.panel.scan_again()
+    assert d.panel.view().scan.running and d.panel.view().scan.devices == ()
+    assert d.panel.connect(LIKELY, cli.CONFIRMATION) is False  # not while it runs
+    d.until(lambda: d.panel.view().scan.devices == (OTHER,))
+    assert d.panel.connect(LIKELY, cli.CONFIRMATION) is False and d.all()[-1] == panel.NOT_IN_THE_SCAN
+    assert not_connected(d)
+    assert d.panel.connect(OTHER, cli.CONFIRMATION) is True and d.real.linked == ["ADDR-2"]
+
+
+def test_a_scan_under_way_is_not_begun_again(staged):
+    d = staged()
+    for _ in range(3):
+        d.panel.scan_again()
+    d.until(lambda: not d.panel.view().scan.running)
+    time.sleep(0.05)
+    assert d.real.scans == 2
+
+
+def test_a_failed_or_empty_scan_can_be_repeated(staged):
+    off = BleakBluetoothNotAvailableError("off", BleakBluetoothNotAvailableReason.POWERED_OFF)
+    d = staged(off, OSError("odd"), TimeoutError(), [], [LIKELY])
+    for expected in ("Bluetooth is off.", "OSError: odd", "The scan failed: TimeoutError", "", ""):
+        v = d.panel.view().scan
+        assert expected in v.problem and bool(v.problem) == bool(expected) and v.problem != panel.NO_ANSWER
+        if v.devices:
+            break
+        d.panel.scan_again()
+        d.until(lambda: not d.panel.view().scan.running)
+    assert v.devices == (LIKELY,) and d.real.scans == 5 and not_connected(d)
+    d.leave()
+    assert d.code() == 0
+
+
+def test_a_scan_that_never_answers_is_given_up(staged, monkeypatch):
+    assert panel.SCAN_PATIENCE == 30
+    monkeypatch.setattr(panel, "SCAN_PATIENCE", 0.1)
+    d = staged(hangs=True)
+    d.until(lambda: not d.panel.view().scan.running)
+    assert d.panel.view().scan.problem == panel.NO_ANSWER
+    d.real.hangs = False
+    d.panel.scan_again()
+    d.until(lambda: d.panel.view().scan.devices)
+
+
+def test_the_scans_own_time_counts_before_it_is_given_up(driven, monkeypatch):
+    async def slow():
+        await asyncio.sleep(0.2)
+        return [LIKELY]
+
+    monkeypatch.setattr(panel, "SCAN_PATIENCE", 0.05)
+    d = driven(link=replace(Real().treadmill, scan=slow, scan_time=0.5))
+    d.until(lambda: not d.panel.view().scan.running)
+    assert d.panel.view().scan.devices == (LIKELY,) and d.panel.view().scan.problem == ""
+
+
+def test_leaving_while_scanning_ends_at_once(staged):
+    d = staged(hangs=True)
+    began = time.monotonic()
+    d.leave()
+    assert d.code() == 0 and time.monotonic() - began < 1 and not_connected(d)
+
+
+def test_leaving_before_or_as_the_scan_begins(tmp_path, monkeypatch):
+    real = Real()
+    d = Driven(tmp_path / "r", link=real.treadmill)
+    d.leave()
+    d.panel.start()
+    assert d.code() == 0 and real.scans == 0
+    d = Driven(tmp_path / "r", link=real.treadmill)
+    one_scan = d.panel._one_scan
+
+    def late():
+        d.leave()
+        one_scan()
+
+    monkeypatch.setattr(d.panel, "_one_scan", late)
+    d.panel.start()
+    assert d.code() == 0 and real.scans == 0 and real.linked == []
+
+
+def test_leaving_while_choosing(staged):
+    d = staged()
+    d.leave()
+    assert d.panel.connect(LIKELY, cli.CONFIRMATION) is False
+    assert d.code() == 0 and not_connected(d)
+
+
+def test_leaving_just_after_confirming_connects_to_nothing(staged):
+    d = staged()
+    with d.panel._lock:  # before the thread can begin the run
+        assert d.panel.connect(LIKELY, cli.CONFIRMATION)
+        d.leave()
+    assert d.code() == 0 and d.real.sims[0]._connection == 0 and not d.folder.exists()
+
+
+def test_a_new_run_needs_no_second_confirmation(staged):
+    d = staged()
+    d.panel.connect(LIKELY, cli.CONFIRMATION)
+    d.going()
+    d.panel.another_treadmill(), d.panel.new_run()
+    assert not d.panel.choosing and not d.over
+    d.press(" ")
+    d.until(lambda: d.over)
+    assert d.panel.view().can_go_again and d.panel.view().not_connected == ""
+    d.said.clear()
+    d.panel.new_run()
+    d.panel.another_treadmill()  # too late: the run was asked for
+    assert not d.panel.choosing
+    d.ready()
+    time.sleep(0.1)
+    (sim,) = d.real.sims
+    assert d.real.scans == 1 and d.real.linked == ["ADDR-1"] and sim.commands == [START, STOP]
+    d.press("s")
+    d.until(lambda: sim.commands == [START, STOP, START])
+
+
+def test_without_a_confirmed_stop_there_is_no_way_on(staged):
+    d = staged(ignores_stop=99)
+    d.panel.connect(LIKELY, cli.CONFIRMATION)
+    d.going()
+    d.press(" ")
+    d.until(lambda: d.real.sims[0].commands[-1] == STOP)
+    d.panel._loop.call_soon_threadsafe(d.real.sims[0].drop)
+    d.until(lambda: d.panel.view().run.readings.lost)
+    d.panel.another_treadmill(), d.panel.new_run()
+    assert not d.panel.choosing and d.real.scans == 1
+    d.leave()
+    assert d.code() == 1
+
+
+def test_an_unconfirmed_run_that_is_over_offers_no_other_treadmill(staged):
+    d = staged()
+    with d.panel._lock:
+        d.panel._view = replace(panel.NEW, over=True)
+        d.panel.another_treadmill(), d.panel.new_run()
+        assert not d.panel.choosing
+    assert d.real.scans == 1 and not_connected(d)
+
+
+def test_a_failed_connection_can_be_tried_again_without_typing(staged):
+    d = staged()
+    make = d.real.link_to
+
+    def refusing(address):
+        sim = make(address)
+        sim.refuses = 1
+        return sim
+
+    d.panel.real = replace(d.real.treadmill, link_to=refusing)
+    d.panel.connect(LIKELY, cli.CONFIRMATION)
+    d.until(lambda: d.over)
+    v = d.panel.view()
+    assert "the treadmill cannot be reached" in v.not_connected and v.not_connected.endswith(CHECK_BEFORE_RECONNECT)
+    assert v.can_go_again and d.heard(panel.TRY_AGAIN)
+    d.panel.new_run()
+    d.ready()
+    assert d.real.linked == ["ADDR-1"] and d.real.scans == 1 and d.panel.view().not_connected == ""
+    d.leave()
+    assert d.code() == 1  # of the worst run
+
+
+def test_after_a_failed_connection_any_pick_is_confirmed_anew(staged):
+    d = staged(missing=[fitshow.SERVICE])
+    d.panel.connect(LIKELY, cli.CONFIRMATION)
+    d.until(lambda: d.over)
+    assert "this device is missing" in d.panel.view().not_connected
+    d.panel.another_treadmill()
+    assert d.panel.choosing and d.panel.view().scan.running and not d.panel.view().can_go_again
+    d.panel.new_run()  # the old one is no longer confirmed
+    d.until(lambda: not d.panel.view().scan.running)
+    for device in (LIKELY, OTHER):
+        assert d.panel.connect(device, "") is False
+    time.sleep(0.05)
+    assert d.real.linked == ["ADDR-1"] and len(recordings(d.folder)) == 1
+    d.panel.connect(OTHER, cli.CONFIRMATION)
+    d.until(lambda: d.over)
+    assert d.real.linked == ["ADDR-1", "ADDR-2"] and d.real.scans == 2
+
+
+def test_stop_while_connecting_gives_no_advice_about_the_treadmill(staged):
+    class Slow(NotSimulated):
+        async def connect(self, on_drop):
+            await asyncio.sleep(30)
+
+    d = staged()
+    d.panel.real = replace(d.real.treadmill, link_to=lambda _address: Slow())
+    d.panel.connect(LIKELY, cli.CONFIRMATION)
+    d.until(lambda: d.panel._on_key)
+    d.press(" ")
+    d.until(lambda: d.over)
+    assert d.panel.view().not_connected == "you stopped it before the belt was started"
+
+
+def test_without_a_recording_there_is_no_reason(staged, tmp_path):
+    (tmp_path / "recordings").write_text("a file")
+    d = staged()
+    d.panel.connect(LIKELY, cli.CONFIRMATION)
+    d.until(lambda: d.over)
+    assert d.panel.view().not_connected == "" and d.heard("Cannot create the recording")

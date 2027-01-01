@@ -1,5 +1,7 @@
 """The window itself, without a screen; the whole command in a process of its own."""
 
+import asyncio
+import contextlib
 import os
 import pty
 import select
@@ -16,17 +18,18 @@ import pytest
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent, QMouseEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
-from test_panel import Driven, commands, recordings, speed  # noqa: E402
-from treadmill import cli, window  # noqa: E402
+from test_panel import FAST, LIKELY, OTHER, Driven, NotSimulated, Real, commands, recordings, speed, whole_run  # noqa: E402
+from treadmill import cli, panel, terminal, window  # noqa: E402
 from treadmill.control import CANNOT_STOP, NOT_CONFIRMED, PULL_THE_PLUG  # noqa: E402
 from treadmill.fitshow import START, STOP  # noqa: E402
+from treadmill.devices import Device  # noqa: E402
 from treadmill.panel import NOTHING_YET, TOO_LATE, View  # noqa: E402
-from treadmill.run import Readings  # noqa: E402
+from treadmill.run import CHECK_BEFORE_RECONNECT, Readings  # noqa: E402
 
 LEFT = Qt.MouseButton.LeftButton
 SILENT = (
@@ -389,9 +392,9 @@ def test_stop_is_always_there_and_nothing_moves(shown, monkeypatch):
 def test_a_warning_of_any_length_keeps_its_end(shown):
     s = shown()
     s.ready()
-    began = time.monotonic()
+    began = time.thread_time()  # its own work only: a busy Mac must not fail this
     s.window.warning.show_text("why " * 1000 + CANNOT_STOP)
-    assert time.monotonic() - began < 0.5
+    assert time.thread_time() - began < 0.5
     assert s.window.warning.text().endswith(CANNOT_STOP)
 
 
@@ -589,9 +592,41 @@ def test_the_command(monkeypatch, tmp_path, capsys):
     n = len(calls)
     (tmp_path / "config.toml").write_text("[speed]\nmax_kmh = 11\n")
     assert cli.main(["window"]) == 1 and "Nothing was sent" in capsys.readouterr().out
-    with pytest.raises(SystemExit):
-        cli.main(["window", "--real"])
     assert len(calls) == n
+
+
+def test_the_command_for_the_real_treadmill(monkeypatch, tmp_path, capsys):
+    calls, scans, links = [], [], []
+
+    async def scan(timeout, prefixes):
+        scans.append((timeout, prefixes))
+        return [LIKELY]
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(window, "run", lambda treadmill, **k: calls.append((treadmill, k)) or 0)
+    monkeypatch.setattr(cli, "scan", scan)
+    monkeypatch.setattr(cli, "BleakLink", links.append)
+    monkeypatch.setattr(cli, "_at_a_terminal", lambda: False)
+    assert cli.main(["window", "--real"]) == 1
+    assert capsys.readouterr().out == "--real needs a person at an interactive terminal. Nothing was sent.\n"
+    monkeypatch.setattr(cli, "_at_a_terminal", lambda: True)
+    assert cli.main(["window", "--real", "--simulate", "countdown"]) == 1
+    assert "cannot be used with --real. Nothing was sent." in capsys.readouterr().out
+    for extra in (["--name", "x"], ["--index", "0"]):
+        with pytest.raises(SystemExit):
+            cli.main(["window", "--real", *extra])
+    assert calls == []
+    (tmp_path / "config.toml").write_text('[speed]\nmax_kmh = 5\n[scan]\nname_prefixes = ["XY-"]\n')
+    assert cli.main(["window", "--real", "--timeout", "2"]) == 0
+    ((real, options),) = calls
+    assert options == {"cap": 5.0, "recordings": Path("recordings"), "simulate": None}
+    assert scans == links == []  # only the window asks for them
+    assert asyncio.run(real.scan()) == [LIKELY] and scans == [(2.0, ("XY-",))] and real.scan_time == 2.0
+    assert real.is_likely(Device("XY-1", "A")) and not real.is_likely(LIKELY)
+    real.link_to("ADDR-9")
+    assert links == ["ADDR-9"]
+    assert real.conditions is cli.RUN_SAFETY_CONDITIONS and real.confirmation is cli.CONFIRMATION
+    assert real.close_other_apps is cli.CLOSE_OTHER_APPS and list(real.details) == cli._run_details(5.0)
 
 
 WITHOUT = """
@@ -667,6 +702,26 @@ class Window(window.Window):  # does what the test writes into `todo`
             os.remove("todo")
             exec(text, {"w": self, "time": time, "os": os})
 window.Window = Window
+if "--real" in sys.argv:  # stand-ins; "slow" in the folder: what they do never ends
+    import asyncio
+    from treadmill.devices import Device
+    async def scan(timeout, prefixes):
+        print("scan", file=open("calls", "a"))
+        while os.path.exists("slow"): await asyncio.sleep(0.01)
+        return [Device("LJJ-071B9F", "ADDR-1")]
+    class Link(SimulatedTreadmill):
+        simulated = False
+        def __init__(self, address):
+            super().__init__(**{**cli.LIKE_REAL, "tick": 0.1, "latency": 0})
+            print("link", address, file=open("calls", "a"))
+        async def connect(self, on_drop):
+            print("connect", file=open("calls", "a"))
+            while os.path.exists("slow"): await asyncio.sleep(0.01)
+            await super().connect(on_drop)
+        async def write(self, data):
+            print("write", file=open("calls", "a"))
+            await super().write(data)
+    cli.scan, cli.BleakLink = scan, Link
 code = cli.main(sys.argv[1:])
 left = [t.name for t in threading.enumerate() if t is not threading.main_thread() and not t.daemon]
 os.write(1, f"LEFT OVER: {left}\\n".encode()) if left else None
@@ -745,8 +800,9 @@ class App:
             time.sleep(0.01)
         self.read()
         assert "LEFT OVER" not in self.out.decode()
-        pids = (self.folder / "awake").read_text().split()
-        assert pids
+        awake = self.folder / "awake"  # only while there is a run
+        pids = awake.read_text().split() if awake.exists() else []
+        assert bool(pids) == (self.folder / "recordings").exists()
         for pid in pids:
             with pytest.raises(ProcessLookupError):
                 os.kill(int(pid), 0)
@@ -898,3 +954,460 @@ def test_a_paused_terminal_holds_up_nothing(start):
     a.do("raise ValueError('broken')").until("ended early").do("w.close()")
     assert a.exit() == 1 and commands(a.entries()) == [START, STOP]
     assert "Traceback" not in a.out.decode()  # it really was paused
+
+
+# --- the real treadmill, with stand-ins ---
+
+
+@pytest.fixture
+def staged(shown):
+    """A window for the real treadmill; its first scan has ended, unless it hangs."""
+
+    def make(*results, hangs=False, **faults):
+        real = Real(*results, **faults)
+        real.hangs = hangs
+        s = shown(link=real.treadmill)
+        s.real, s.stage = real, s.window.stage
+        if not hangs:
+            s.until(lambda: s.stage.scan_again.isEnabled())
+        return s
+
+    return make
+
+
+def page(s):
+    return {s.stage._run_page: "run", s.stage._list_page: "list", s.stage._confirm_page: "confirm"}[s.stage.currentWidget()]
+
+
+def rows(s):
+    return [s.stage.devices.item(n).text() for n in range(s.stage.devices.count())]
+
+
+def pick(s, row=0):
+    devices = s.stage.devices
+    QTest.mouseClick(devices.viewport(), LEFT, pos=devices.visualItemRect(devices.item(row)).center())
+    s.click(s.stage.go_on)
+    assert page(s) == "confirm"
+
+
+def confirm(s, text=cli.CONFIRMATION, how="button"):
+    """Key by key, as a person types."""
+    s.window.activateWindow()
+    s.until(s.stage.typed.hasFocus)
+    for letter in text:
+        QTest.keyClick(s.stage.typed, letter)
+    s.click(s.stage.connect_button) if how == "button" else QTest.keyClick(s.stage.typed, Qt.Key.Key_Return)
+
+
+def test_both_windows_say_which_treadmill_they_drive(shown, staged):
+    s = shown()
+    assert "SIMULATED" in s.window.windowTitle() and "SIMULATED" in s.window.notice.text()
+    assert s.window.stage is None and s.window.another is None and s.window.findChildren(window.QLineEdit) == []
+    w = staged().window
+    assert "REAL" in w.windowTitle() and "REAL" in w.notice.text()
+    assert "SIMULATED" not in w.windowTitle() + w.notice.text()
+
+
+@pytest.mark.parametrize("how", ["button", "return"])
+def test_a_whole_real_run_sends_what_the_terminal_sends(staged, tmp_path, monkeypatch, how):
+    s = staged()
+    assert page(s) == "list" and s.real.scans == 1
+    pick(s)
+    confirm(s, how=how)
+    assert page(s) == "run" and s.stage.typed.text() == "" and not s.stage.typed.hasFocus()
+    s.going()
+    (sim,) = s.real.sims
+    s.click(s.window.faster)
+    s.until(lambda: s.heard("took over 1.8"))
+    s.click(s.window.stop)
+    s.until(lambda: s.window.new_run.isEnabled())
+    assert s.real.linked == [LIKELY.address] and s.last[0]["simulated"] is False
+
+    keys, said, codes = [], [], []
+
+    @contextlib.contextmanager
+    def keyboard(on_key):
+        keys.append(on_key)
+        yield True
+
+    monkeypatch.setattr(terminal, "Keyboard", keyboard)
+    monkeypatch.setattr(terminal.Screen, "write", lambda self, item: said.append(str(item)))
+    other = NotSimulated(**{**cli.LIKE_REAL, "tick": 0.02, "latency": 0})
+    run = threading.Thread(target=lambda: codes.append(
+        terminal.run(other, cap=10.0, recordings=tmp_path / "terminal", simulate=None, **FAST)))
+    run.start()
+    whole_run(None, lambda k, at: keys[-1](k, at), lambda text: any(text in x for x in list(said)), lambda: not run.is_alive())
+    assert sim.commands == other.commands == [START, speed(1.8), STOP] and codes == [0]
+
+
+def test_the_list_marks_likely_ones_and_selects_none(staged):
+    s = staged([LIKELY, Device(None, "ADDR-3"), OTHER])
+    first, nameless, other = rows(s)
+    assert "LJJ-071B9F" in first and "ADDR-1" in first and "likely" in first
+    assert "(no name)" in nameless and "ADDR-3" in nameless and "likely" not in nameless + other
+    assert s.stage.other_apps.text() == cli.CLOSE_OTHER_APPS
+    assert s.stage.devices.selectedIndexes() == [] and not s.stage.go_on.isEnabled()
+    s.stage.devices.setFocus()  # Qt makes the first row the current one
+    s.pump(0.1)
+    assert s.stage.devices.selectedIndexes() == [] and not s.stage.go_on.isEnabled()
+    s.stage._go_on()
+    assert page(s) == "list"
+    pick(s, 2)
+    assert "Headphones (ADDR-2)" in s.stage.details.text()
+
+
+def test_names_of_strangers_are_plain_text():
+    d = Device("<b>x</b>\n\u202eLJJ   <- likely treadmill" + "y" * 300, "ADDR")
+    name, address = window.device_row(d, False).split("\n")
+    assert name.startswith("<b>x</b>") and "\u202e" not in name and len(name) < 70 and address == "ADDR"
+    assert "\n" not in window.shown_name(d) and all(
+        window.shown_name(Device(blank, "A")) == "(no name)" for blank in (None, "", "   ", "\xa0 ")
+    )
+
+
+def test_what_a_scan_says():
+    def text(**scan):
+        return window.scan_text(panel.ScanView(1, **scan), lambda d: d == LIKELY)
+
+    assert "allow it" in text(running=True)
+    assert text(problem="It is off.") == "It is off."
+    assert "No Bluetooth device was found" in text() and CHECK_BEFORE_RECONNECT in text() and "scan again" in text()
+    assert "None of these looks like a treadmill" in text(devices=(OTHER,)) and CHECK_BEFORE_RECONNECT in text(devices=(OTHER,))
+    assert "None" not in text(devices=(LIKELY, OTHER))
+
+
+def test_a_scan_that_finds_nothing_or_fails_can_be_repeated(staged):
+    s = staged([], OSError("odd"), [OTHER])
+    assert "No Bluetooth device was found" in s.stage.status.text() and rows(s) == []
+    s.click(s.stage.scan_again)
+    assert "Scanning" in s.stage.status.text() and not s.stage.scan_again.isEnabled()
+    s.until(lambda: "OSError: odd" in s.stage.status.text())
+    s.click(s.stage.scan_again)
+    s.until(lambda: len(rows(s)) == 1)
+    assert "None of these" in s.stage.status.text()
+    pick(s)  # pickable all the same
+    assert s.real.linked == []
+
+
+def test_a_scan_that_hangs_leaves_the_window_alive(staged):
+    s = staged(hangs=True)
+    began = time.monotonic()
+    s.pump(0.2)
+    assert time.monotonic() - began < 0.5 and "allow it" in s.stage.status.text()
+    s.click(s.window.stop)
+    s.until(lambda: s.heard("NOT CONNECTED, so Stop was not sent"))
+    s.window.close()
+    assert s.code() == 0 and s.real.linked == []
+
+
+def test_the_confirmation_shows_everything_the_terminal_shows(staged):
+    s = staged([Device("LJJ-071B9F", "3F2504E0-4F89-11D3-9A0C-0305E82C3301")])
+    pick(s)
+    assert s.window.size() == s.window.minimumSize()
+    assert s.stage.conditions.text() == cli.RUN_SAFETY_CONDITIONS
+    assert "LJJ-071B9F (3F2504E0-4F89-11D3-9A0C-0305E82C3301)" in s.stage.details.text()
+    for line in cli._run_details(10.0):
+        assert line in s.stage.details.text().splitlines()
+    assert cli.CONFIRMATION in s.stage.prompt.text()
+    for label in (s.stage.conditions, s.stage.details, s.stage.prompt):
+        assert label.isVisible() and label.text() == label.full_text and label.font().pixelSize() >= 11
+
+
+@pytest.mark.parametrize("name", ["y" * 250, "W" * 250, "long name " * 25])
+def test_a_very_long_name_hides_nothing_of_the_confirmation(staged, name):
+    address = "3F2504E0-4F89-11D3-9A0C-0305E82C3301"
+    s = staged([Device(name, address)])
+    pick(s)
+    details = s.stage.details
+    assert s.window.size() == s.window.minimumSize()
+    assert details.text() == details.full_text and details.font().pixelSize() >= 11
+    first, *others = details.text().splitlines()
+    assert first.startswith(f"Treadmill: {name[:20]}") and f"({address})" in first
+    assert others == cli._run_details(10.0)
+
+
+def test_every_warning_fits_in_the_real_window(staged):
+    s = staged()
+    pick(s)
+    confirm(s)
+    s.ready()
+    w, view = s.window, s.panel.view()
+    place = lambda widget: QRect(widget.mapTo(w, QPoint(0, 0)), widget.size())
+    with pytest.MonkeyPatch.context() as m:
+        for alert in WARNINGS:
+            m.setattr(s.panel, "view", lambda: replace(view, alert=alert))
+            w.refresh()
+            s.pump()
+            assert w.size() == w.minimumSize() and w.warning.isVisible() and w.rect().contains(place(w.warning))
+            assert w.warning.text() == w.warning.full_text == alert
+            assert not place(w.warning).intersects(place(w.start)) and not place(w.warning).intersects(place(w.stop))
+
+
+@pytest.mark.parametrize("text", ["", "The belt may move", "the belt may move ", " the belt may move"])
+@pytest.mark.parametrize("how", ["button", "return"])
+def test_a_wrong_text_connects_nothing(staged, text, how):
+    s = staged()
+    pick(s)
+    confirm(s, text, how)
+    s.until(lambda: s.heard("Not confirmed"))
+    assert page(s) == "confirm" and s.real.linked == [] and s.stage.typed.text() == text
+    confirm(s)  # what was typed is selected, so this replaces it
+    assert page(s) == "run" and s.real.linked == [LIKELY.address]
+
+
+def test_no_other_button_or_key_connects(staged):
+    s = staged([LIKELY], [LIKELY])
+    every_key = "sudry \r\t"
+
+    def try_everything(widgets):
+        for w in widgets:
+            for k in every_key:
+                QTest.keyClick(w, k)
+            for k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space, Qt.Key.Key_Escape, Qt.Key.Key_Down):
+                QTest.keyClick(w, k)
+        for w in widgets:
+            if isinstance(w, QPushButton):
+                s.click(w)
+                s.pump()
+
+    w, st = s.window, s.stage
+    QTest.mouseDClick(st.devices.viewport(), LEFT, pos=st.devices.visualItemRect(st.devices.item(0)).center())
+    assert page(s) == "list"
+    always = [w.stop, w.new_run, w.another, w.confirm, w.messages, w]
+    try_everything([*always, st.devices, st.scan_again, w.start, w.faster, w.slower])
+    s.until(lambda: st.scan_again.isEnabled())
+    pick(s)
+    try_everything([*always, st.typed, st.connect_button, w.start, w.faster, w.slower, st.back])
+    assert page(s) == "list"
+    s.pump(0.1)
+    assert s.real.linked == [] and s.panel.choosing and not s.folder.exists()
+
+
+def test_space_types_in_the_field_and_is_stop_everywhere_else(staged, monkeypatch):
+    s = staged()
+    pressed = []
+    real_press = s.panel.press
+    monkeypatch.setattr(s.panel, "press", lambda key, at: pressed.append(key) or real_press(key, at))
+    s.stage.devices.setFocus()
+    QTest.keyClick(s.stage.devices, Qt.Key.Key_Space)
+    assert pressed == [" "] and s.stage.devices.selectedIndexes() == []
+    pick(s)
+    s.until(s.stage.typed.hasFocus)
+    for letter in "s u ":
+        QTest.keyClick(s.stage.typed, letter)
+    assert s.stage.typed.text() == "s u " and pressed == [" "]
+    s.stage.back.setFocus()
+    QTest.keyClick(s.stage.back, Qt.Key.Key_Space)
+    assert pressed == [" ", " "] and page(s) == "confirm"
+    s.until(lambda: s.heard("NOT CONNECTED, so Stop was not sent"))
+
+
+def test_space_is_stop_even_if_the_window_still_shows_the_field(staged, monkeypatch):
+    s = staged()
+    pick(s)
+    s.until(s.stage.typed.hasFocus)
+    pressed = []
+    monkeypatch.setattr(s.panel, "press", lambda key, at: pressed.append(key))
+    monkeypatch.setattr(s.window, "refresh", lambda: None)  # late
+    assert s.panel.connect(LIKELY, cli.CONFIRMATION)  # not by the window's button
+    assert page(s) == "confirm" and s.stage.typed.hasFocus()
+    QTest.keyClick(s.stage.typed, Qt.Key.Key_Space)
+    QTest.keyClick(s.stage.typed, "s")
+    assert pressed == [" ", "s"] and s.stage.typed.text() == ""
+
+
+def test_going_back_and_scanning_again_forget_the_pick(staged):
+    s = staged()
+    pick(s)
+    confirm(s, "the belt may mov")
+    s.click(s.stage.back)
+    assert page(s) == "list" and s.stage.devices.selectedIndexes() == [] and not s.stage.go_on.isEnabled()
+    pick(s)
+    assert s.stage.typed.text() == ""
+    s.stage.typed.undo()
+    assert s.stage.typed.text() == ""
+    s.panel.scan_again()  # with the confirmation in view
+    s.until(lambda: page(s) == "list")
+    assert s.stage._picked is None
+    s.stage._connect()
+    assert s.real.linked == []
+
+
+def test_connecting_is_shown_and_then_why_it_failed(staged):
+    s = staged()
+    gate = threading.Event()
+
+    class Slow(NotSimulated):
+        async def connect(self, on_drop):
+            while not gate.is_set():
+                await asyncio.sleep(0.005)
+            await super().connect(on_drop)
+
+    made = []
+
+    def link_to(address):
+        made.append((address, Slow(**{**cli.LIKE_REAL, "tick": 0.02, "latency": 0})))
+        made[-1][1].refuses = 1
+        return made[-1][1]
+
+    s.panel.real = replace(s.real.treadmill, link_to=link_to)
+    pick(s)
+    confirm(s)
+    s.until(lambda: s.window.heading.text() == "Connecting ...")
+    s.pump(0.1)
+    assert s.window.heading.text() == "Connecting ..." and not s.window.another.isEnabled()
+    gate.set()
+    s.until(lambda: s.window.another.isEnabled())
+    text = s.window.heading.text()
+    assert text.startswith("Not connected: ") and "cannot be reached" in text and CHECK_BEFORE_RECONNECT in text
+    s.click(s.window.new_run)  # again, without typing
+    s.until(lambda: s.window.heading.text() == "Connected. The belt was not started")
+    assert [address for address, _ in made] == [LIKELY.address] and made[0][1].commands == []
+
+
+def test_another_treadmill_is_confirmed_anew(staged):
+    s = staged(missing=["fff0"])
+    pick(s)
+    confirm(s)
+    s.until(lambda: s.window.another.isEnabled())
+    assert "this device is missing" in s.window.heading.full_text
+    s.click(s.window.another)
+    s.until(lambda: page(s) == "list" and s.stage.scan_again.isEnabled())
+    assert s.stage.devices.selectedIndexes() == [] and not s.window.new_run.isEnabled()
+    for row in (0, 1):  # the same one too
+        pick(s, row)
+        assert s.stage.typed.text() == ""
+        s.click(s.stage.connect_button)
+        assert page(s) == "confirm"
+        s.click(s.stage.back)
+    assert s.real.linked == [LIKELY.address]
+    pick(s, 1)
+    confirm(s)
+    assert s.real.linked == [LIKELY.address, OTHER.address]
+
+
+def test_a_second_real_run_waits_for_start(staged):
+    s = staged()
+    pick(s)
+    confirm(s)
+    s.going()
+    s.click(s.window.stop)
+    s.until(lambda: s.window.new_run.isEnabled())
+    s.click(s.window.new_run)
+    s.until(lambda: s.window.heading.text().startswith("Connected"))
+    s.pump(0.2)
+    (sim,) = s.real.sims
+    assert s.real.scans == 1 and sim.commands == [START, STOP]
+    s.click(s.window.start)
+    s.until(lambda: sim.commands == [START, STOP, START])
+
+
+def test_headings_of_the_real_treadmill():
+    v = replace(panel.NEW, choosing=True)
+    assert "NOT CONNECTED" in window.heading(v) and window.heading(replace(v, leaving=True)) == "CLOSING"
+    over = replace(panel.NEW, over=True, can_go_again=True)
+    assert window.heading(replace(over, not_connected="why")) == "Not connected: why"
+    assert "messages" in window.heading(over)
+
+
+def test_stop_is_there_at_every_real_stage(staged):
+    s = staged()
+    w, st = s.window, s.stage
+    places = []
+
+    def place(widget):
+        return QRect(widget.mapTo(w, QPoint(0, 0)), widget.size())
+
+    def check():
+        s.pump(0.06)
+        assert w.size() == w.minimumSize() and w.height() <= 800
+        places.append(place(w.stop))
+        assert w.stop.isVisible() and w.stop.isEnabled() and w.rect().contains(places[-1])
+        for b in w.findChildren(QPushButton):
+            if b is not w.stop and b.isVisible():
+                assert w.stop.width() * w.stop.height() > 3 * b.width() * b.height()
+                assert w.rect().contains(place(b)) and not place(b).intersects(places[-1])
+
+    check()
+    go_on = place(st.go_on)
+    scan_again = place(st.scan_again)
+    pick(s)
+    check()
+    connect = place(st.connect_button)
+    # A double click does one thing: what goes on never lies over what it leads to.
+    assert not go_on.intersects(place(st.back)) and not go_on.intersects(connect) and not scan_again.intersects(place(st.back))
+    confirm(s)
+    check()
+    assert not place(w.start).intersects(connect) and not place(w.start).intersects(go_on)
+    s.going()
+    check()
+    s.click(w.stop)
+    s.until(lambda: w.new_run.isEnabled())
+    check()
+    assert not place(w.another).intersects(place(w.start))
+    assert len({(r.x(), r.y(), r.width(), r.height()) for r in places}) == 1
+
+
+@pytest.mark.parametrize("how", ["close", "ctrl-c", "SIGTERM", "closed"])
+@pytest.mark.parametrize("stage", ["scanning", "confirming", "connecting"])
+def test_leaving_the_real_window_before_a_connection(start, tmp_path, stage, how):
+    slow, calls = tmp_path / "slow", tmp_path / "calls"
+    if stage == "scanning":
+        slow.touch()
+    a = start("--real")
+
+    def called(what):
+        end = time.monotonic() + 20
+        while not (calls.exists() and what in calls.read_text()):
+            a.read()
+            assert time.monotonic() < end and a.process.poll() is None, a.out.decode()
+            time.sleep(0.01)
+
+    called("scan")
+    if stage != "scanning":
+        a.do(
+            "import PySide6.QtCore as C\n"
+            "def go():\n"
+            "    if not w.stage.devices.count(): return C.QTimer.singleShot(20, go)\n"
+            "    w.stage.devices.item(0).setSelected(True); w.stage.go_on.click(); print('confirming', file=open('calls', 'a'))\n"
+            "go()"
+        )
+        called("confirming")
+    if stage == "connecting":
+        slow.touch()
+        a.do("w.stage.typed.setText('the belt may move'); w.stage.connect_button.click()")
+        called("connect\n")
+    began = time.monotonic()
+    a.do("w.close()") if how == "close" else a.send(how)
+    assert a.exit() == 0 and time.monotonic() - began < 3
+    log = calls.read_text()
+    assert "write" not in log and ("link" in log) == (stage == "connecting")
+    if stage == "connecting":
+        assert panel.TRY_AGAIN not in a.out.decode() and panel.TRY_AGAIN not in (tmp_path / "said.log").read_text()
+
+
+def test_the_whole_command_for_the_real_treadmill(start, tmp_path):
+    a = start("--real")
+    a.do(
+        "import PySide6.QtCore as C\n"
+        "def go():\n"
+        "    if not w.stage.devices.count(): return C.QTimer.singleShot(20, go)\n"
+        "    w.stage.devices.item(0).setSelected(True); w.stage.go_on.click()\n"
+        "    w.stage.typed.setText('the belt may move'); w.stage.connect_button.click()\n"
+        "go()"
+    )
+    a.going().send("ctrl-c")
+    assert a.exit() == 0 and commands(a.entries()) == [START, STOP] and a.entries()[0]["simulated"] is False
+    assert (tmp_path / "calls").read_text().count("link ADDR-1") == 1
+
+
+def test_a_script_cannot_open_the_real_window(tmp_path):
+    for stdin in (subprocess.DEVNULL, None):
+        fd, slave = pty.openpty()
+        code = "import sys; from treadmill import cli; cli.scan = cli.BleakLink = None; sys.exit(cli.main(['window', '--real']))"
+        done = subprocess.run(
+            [sys.executable, "-c", code], cwd=tmp_path, stdin=slave if stdin is None else stdin, capture_output=True,
+            text=True, timeout=60,
+        )
+        os.close(fd), os.close(slave)
+        assert done.returncode == 1 and "needs a person" in done.stdout and done.stderr == ""

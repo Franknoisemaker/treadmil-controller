@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from treadmill.session import describe
+
 # FS- is the FitShow app's name for a unit; LJJ- is what FS-9f1b07's module
 # actually advertises (LJJ-071B9F). config.toml [scan] name_prefixes overrides.
 DEFAULT_PREFIXES: tuple[str, ...] = ("FS-", "LJJ-")
@@ -44,6 +46,38 @@ def select_device(
         matches = [d for d in devices if d.name == name]
         return matches[0] if matches else None
     return None
+
+
+_ALLOW = (
+    "Allow the app you started this from (your terminal) in System Settings > Privacy & Security > Bluetooth. "
+    "Then quit that app, open it again and start anew."
+)
+_GENERAL_ADVICE = "Check that Bluetooth is on and allowed for your terminal app, then scan again."
+
+
+def scan_problem(error: BaseException) -> str:
+    """Why a scan failed, and what to do about it."""
+    from bleak.exc import BleakBluetoothNotAvailableError, BleakBluetoothNotAvailableReason as Reason
+
+    if not isinstance(error, BleakBluetoothNotAvailableError):
+        return f"The scan failed: {describe(error)}. {_GENERAL_ADVICE}"
+    no_bluetooth = (
+        "This Mac has no Bluetooth that the app can use. If it should have, restart the Mac. "
+        "Otherwise use a computer with Bluetooth LE."
+    )
+    known = {
+        Reason.POWERED_OFF: "Bluetooth is off. Turn it on in the menu bar or in System Settings, then scan again.",
+        Reason.DENIED_BY_USER: f"macOS does not allow this app to use Bluetooth. {_ALLOW}",
+        Reason.DENIED_BY_UNKNOWN: f"macOS does not allow this app to use Bluetooth. {_ALLOW}",
+        Reason.DENIED_BY_SYSTEM: (
+            "A restriction on this Mac, such as parental controls or a company's rules, does not allow this app to "
+            "use Bluetooth. Ask whoever manages the Mac to allow it, then scan again."
+        ),
+        Reason.NO_BLUETOOTH: no_bluetooth,
+        Reason.NO_BLE_CENTRAL_ROLE: no_bluetooth,
+    }
+    # Its `str` is that of a tuple.
+    return known.get(error.reason) or f"Bluetooth is not available: {error.args[0]} {_GENERAL_ADVICE}"
 
 
 async def scan(timeout: float, prefixes: tuple[str, ...] = DEFAULT_PREFIXES) -> list[Device]:

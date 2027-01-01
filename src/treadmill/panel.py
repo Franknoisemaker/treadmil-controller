@@ -3,6 +3,9 @@
 No Qt in here. The window calls the methods of `Panel` from its thread and never waits for
 the treadmill; the run never waits for the window. So a window that is busy, hidden or
 broken cannot hold up Stop, which is written from the run's thread.
+
+For the real treadmill there is a stage before the run: scan, pick, and type the
+confirmation. It is decided here, not in the window, that nothing connects without that.
 """
 
 from __future__ import annotations
@@ -11,14 +14,15 @@ import asyncio
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from treadmill import session
 from treadmill.control import Link
-from treadmill.run import CONNECTING, LOST, RECONNECTING, Readings, Run
+from treadmill.devices import Device, scan_problem
+from treadmill.run import CHECK_BEFORE_RECONNECT, CONNECTING, LOST, RECONNECTING, Readings, Run
 from treadmill.session import STOP_KEY, OnKey
 from treadmill.terminal import FASTER_KEY, KEYS, RECONNECT_KEY, SLOWER_KEY, START_KEY
 
@@ -38,6 +42,38 @@ _IN_A_WINDOW = {
     "the app then ends and sends nothing more": "the run then ends and sends nothing more",
 }
 CLOSED_EARLY = "the window was closed before the app connected"
+SCAN_PATIENCE = 30.0  # seconds beyond the scan's own time: macOS may be asking whether Bluetooth is allowed
+NO_ANSWER = (
+    "Bluetooth did not answer, so the scan was given up. If macOS asks whether this app may use Bluetooth, "
+    "allow it, then scan again."
+)
+NOT_CHOOSING = "No treadmill is being chosen now, so nothing was done."
+NOT_IN_THE_SCAN = "That device is not from the latest scan, so nothing was connected. Scan again and pick it there."
+TRY_AGAIN = 'Not connected. "New run" tries the same treadmill again, "Another treadmill" scans for others.'
+
+
+@dataclass(frozen=True)
+class RealTreadmill:
+    """What it takes to find, confirm and reach the real treadmill. The texts are those of `treadmill run --real`."""
+
+    scan: Callable[[], Awaitable[list[Device]]]  # likely treadmills first
+    scan_time: float  # seconds that `scan` takes, if Bluetooth answers
+    link_to: Callable[[str], Link]  # by address
+    is_likely: Callable[[Device], bool]
+    close_other_apps: str
+    conditions: str
+    details: tuple[str, ...]
+    confirmation: str  # what has to be typed
+
+
+@dataclass(frozen=True)
+class ScanView:
+    """The latest scan."""
+
+    number: int = 0
+    running: bool = False
+    devices: tuple[Device, ...] = ()
+    problem: str = ""  # why it failed, and what to do
 
 
 @dataclass(frozen=True)
@@ -61,9 +97,13 @@ class View:
     can_go_again: bool
     leaving: bool
     alert: str  # the latest advice to pull the plug, and the latest such warning; empty: none
+    choosing: bool = False  # a real treadmill is being picked and confirmed; there is no run
+    scan: ScanView = ScanView()
+    not_connected: str = ""  # of a run that is over and never connected: why, and what to check, if known
 
 
 NOTHING_YET = RunView(Readings("unknown", None, None, None, None, False))
+NEW = View(NOTHING_YET, False, False, False, False, "")
 
 
 def in_a_window(text: str) -> str:
@@ -134,6 +174,10 @@ class WindowRun(Run):
         self._changed()
 
 
+class _NoAnswer(Exception):
+    """A scan took much longer than it should."""
+
+
 class _Messages:
     """What `launch` prints to; the panel keeps the messages."""
 
@@ -147,26 +191,37 @@ class _Messages:
 class Panel:
     """Runs on one treadmill, one after the other, until the owner leaves.
 
+    Given a `RealTreadmill` instead of a link, it connects to nothing until `connect` was
+    called with a device of the latest scan and the exact confirmation text.
+
     Everything public may be called from any thread, and returns at once, except `join`.
     """
 
     def __init__(
-        self, link: Link, *, cap: float, recordings: Path, simulate: str | None = None, **timeouts: float
+        self, treadmill: Link | RealTreadmill, *, cap: float, recordings: Path, simulate: str | None = None,
+        **timeouts: float,
     ) -> None:
-        self._link, self.cap, self._recordings = link, cap, recordings
-        self.simulated, self.simulate = link.simulated, simulate
+        self.real = treadmill if isinstance(treadmill, RealTreadmill) else None
+        self._link: Link | None = None if self.real else treadmill
+        self.cap, self._recordings = cap, recordings
+        self.simulated, self.simulate = self._link is not None and self._link.simulated, simulate
         self._timeouts = timeouts
         # Guards what follows. Held only for a moment, and never while anything is waited for.
         self._lock = threading.RLock()
-        self._decided = threading.Condition(self._lock)  # the owner leaves, or wants a new run
+        self._decided = threading.Condition(self._lock)  # the owner leaves, or wants a run or a scan
         self._on_key: OnKey | None = None  # of the current run, while it takes keys
         self._loop: asyncio.AbstractEventLoop | None = None  # of the current run, while it can be reached
         self._run: WindowRun | None = None
-        self._leaving = self._again = False
+        self._cancel_scan: Callable[[], None] | None = None  # while one is under way
+        self._leaving = False
+        self._run_wanted = self._scan_wanted = False  # never both
+        self._outcome = ""  # of the current run, as recorded
         self._failed = False  # the window did
         self._code = 0  # the worst so far
-        self._runs = 0
-        self._view = View(NOTHING_YET, False, False, False, False, "")
+        self._runs = self._scans = 0
+        self._view = NEW
+        with self._lock:
+            self._choose() if self.real else self._ask_for_a_run()
         self._plug = self._warning = ""  # the two parts of the alert
         self._messages: deque[str] = deque()
         self._farewell: deque[str] = deque()  # what was said since the owner left
@@ -175,7 +230,7 @@ class Panel:
         self._thread = threading.Thread(target=self._work, name="treadmill-runs", daemon=False)
 
     def start(self) -> None:
-        """Connect, and begin the first run."""
+        """Connect and begin the first run, or for the real treadmill, the first scan."""
         self._thread.start()
 
     # --- the owner's actions ---
@@ -194,10 +249,69 @@ class Panel:
     def new_run(self) -> None:
         with self._lock:
             if self._view.can_go_again and not self._leaving:
-                self._again = True
-                self._decided.notify_all()
+                self._ask_for_a_run()
                 return
-        self.say("A new run is only possible once the last one has ended and its stop was confirmed.")
+            choosing = self._view.choosing
+        self.say(
+            "No treadmill is chosen and confirmed yet, so there is no new run."
+            if choosing else
+            "A new run is only possible once the last one has ended and its stop was confirmed."
+        )
+
+    def scan_again(self) -> None:
+        """Forgets what the last scan found."""
+        with self._lock:
+            if self._view.choosing and not self._leaving:
+                if not self._view.scan.running:
+                    self._choose()
+                return
+        self.say(NOT_CHOOSING)
+
+    def another_treadmill(self) -> None:
+        """Choose anew, beginning with a scan. What was confirmed before no longer counts."""
+        with self._lock:
+            if self.real and self._view.can_go_again and not self._leaving:
+                self._choose()
+                return
+        self.say("Another treadmill can only be chosen once the last run has ended and its stop was confirmed.")
+
+    def connect(self, device: Device, typed: str) -> bool:
+        """The only way to a real treadmill. False, after saying why: nothing was connected."""
+        with self._lock:
+            scan = self._view.scan
+            if not self.real or not self._view.choosing or self._leaving:
+                problem = NOT_CHOOSING
+            elif scan.running or device not in scan.devices:
+                problem = NOT_IN_THE_SCAN
+            elif typed != self.real.confirmation:
+                problem = (
+                    "Not confirmed, so nothing was connected and nothing was sent. "
+                    f'Type exactly "{self.real.confirmation}", without the quotation marks.'
+                )
+            else:
+                self._link = self.real.link_to(device.address)
+                self._ask_for_a_run()
+                return True
+        self.say(problem)
+        return False
+
+    @property
+    def choosing(self) -> bool:
+        """There is no run, and none begins without `connect`."""
+        with self._lock:
+            return self._view.choosing
+
+    def _ask_for_a_run(self) -> None:
+        """The lock is held. At once in the view too, so that nothing else can be asked for meanwhile."""
+        self._view, self._run_wanted = NEW, True
+        self._decided.notify_all()
+
+    def _choose(self) -> None:
+        """Ask for a scan. The lock is held."""
+        self._scans += 1
+        self._view = replace(NEW, choosing=True, scan=ScanView(self._scans, running=True))
+        self._scan_wanted = True
+        self._decided.notify_all()
 
     def leave(self, at: float) -> None:
         """Stop the belt if need be, and end everything. Again, it is as Ctrl-C again in the terminal."""
@@ -205,6 +319,8 @@ class Panel:
             self._leaving = True
             self._view = replace(self._view, leaving=True, can_go_again=False)
             self._decided.notify_all()
+            if self._cancel_scan:
+                self._cancel_scan()
             self._post(lambda run: run.leave_window(at))
 
     def window_failed(self, error_name: str, at: float) -> None:
@@ -275,11 +391,18 @@ class Panel:
     def _work(self) -> None:
         while True:
             with self._lock:
+                while not (self._leaving or self._run_wanted or self._scan_wanted):
+                    self._decided.wait()
                 if self._leaving:
                     return
-                self._again, self._run = False, None
-                self._runs += 1
-                self._view = View(NOTHING_YET, False, False, False, False, "")
+                scanning = self._scan_wanted
+                self._run_wanted = self._scan_wanted = False
+                if not scanning:
+                    self._run, self._outcome = None, ""
+                    self._runs += 1
+            if scanning:
+                self._one_scan()
+                continue
             try:
                 code = self._one_run()
             except BaseException as e:  # the window must learn of it, and can still be closed
@@ -288,8 +411,34 @@ class Panel:
             with self._lock:
                 self._code = max(self._code, code)
                 self._run_is_over()
-                while not (self._leaving or self._again):
-                    self._decided.wait()
+
+    def _one_scan(self) -> None:
+        devices: tuple[Device, ...] = ()
+        problem = ""
+        try:
+            devices = tuple(asyncio.run(self._scan()))
+        except BaseException as e:  # the window must learn of it, and can scan again
+            problem = NO_ANSWER if isinstance(e, _NoAnswer) else scan_problem(e)
+        with self._lock:
+            scan = replace(self._view.scan, running=False, devices=devices, problem=problem)
+            self._view = replace(self._view, scan=scan)
+
+    async def _scan(self) -> list[Device]:
+        loop, task = asyncio.get_running_loop(), asyncio.current_task()
+        with self._lock:
+            if self._leaving:
+                return []
+            self._cancel_scan = lambda: loop.call_soon_threadsafe(task.cancel)
+        try:
+            async with asyncio.timeout(self.real.scan_time + SCAN_PATIENCE) as limit:
+                return await self.real.scan()
+        except TimeoutError as e:
+            if limit.expired():
+                raise _NoAnswer from e
+            raise
+        finally:
+            with self._lock:
+                self._cancel_scan = None
 
     def _run_is_over(self) -> None:
         run = self._run
@@ -298,8 +447,14 @@ class Panel:
         if settled:
             self._plug = self._warning = ""
         last = run.view() if run else NOTHING_YET
+        why = self._outcome if last.connecting else ""
+        if why and not (self._failed or run.controller.stopped_by_owner):
+            why = f"{why}. {CHECK_BEFORE_RECONNECT}"
+        if last.connecting and self.real and settled and not self._leaving:
+            self.say(TRY_AGAIN)
         self._view = replace(
-            self._view, run=last, over=True, stop_confirmed=confirmed, can_go_again=settled and not self._leaving
+            self._view, run=last, over=True, stop_confirmed=confirmed, can_go_again=settled and not self._leaving,
+            not_connected=why,
         )
 
     def _one_run(self) -> int:
@@ -324,6 +479,8 @@ class Panel:
         def note(kind: str, *args: object, **fields: object) -> None:
             if kind == "end" and run.closed_unstarted:
                 fields["exit"] = 0
+            if kind == "end":
+                self._outcome = str(fields["outcome"])
             record(kind, *args, **fields)
 
         def show() -> None:

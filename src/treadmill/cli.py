@@ -3,8 +3,8 @@
 `scan` and `listen` never write to a treadmill characteristic: reading values
 and subscribing to notifications ask the device for nothing. `run` and
 `belt-test` send commands, to a simulated treadmill unless `--real` is given and
-confirmed; they all go through `control.Controller`. `window` is a `run` in a window, for now only
-on a simulated treadmill. `fitshow-status` can send two questions and
+confirmed; they all go through `control.Controller`. `window` is a `run` in a window, where
+the real treadmill is also picked and confirmed. `fitshow-status` can send two questions and
 no command, to a simulated treadmill unless `--real` is given and confirmed.
 """
 
@@ -18,7 +18,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 
-from treadmill import belt_test, fitshow, ftms, status_check, terminal
+from treadmill import belt_test, fitshow, ftms, panel, status_check, terminal
 from treadmill.ble import BleakLink, BleakStatusLink
 from treadmill.config import DEFAULT_PATH, Config, ConfigError, load_config, load_speed_cap
 from treadmill.devices import DEFAULT_PREFIXES, Device, format_device_list, is_treadmill_name, scan, select_device
@@ -37,6 +37,8 @@ from treadmill.simulator import NEVER, SimulatedFitShow, SimulatedTreadmill
 
 NOT_FOUND = "No matching device found."
 CLOSE_OTHER_APPS = "Close FitShow, Kinomap and any other app using the treadmill's Bluetooth first."
+SIMULATED_OR_REAL = "--simulate picks a simulated treadmill, so it cannot be used with --real. Nothing was sent."
+NEEDS_A_PERSON = "--real needs a person at an interactive terminal. Nothing was sent."
 CONFIRMATION = "the belt may move"
 _CONDITIONS = """\
 THIS WILL MOVE THE REAL BELT. Go on only if all of this is true:
@@ -289,7 +291,7 @@ def _run_details(cap: float) -> list[str]:
 def _pick_real(args: argparse.Namespace, config: Config, conditions: str, details: list[str]) -> Device | None:
     """The confirmed device, or None after saying why there is none."""
     if not _at_a_terminal():
-        print("--real needs a person at an interactive terminal. Nothing was sent.")
+        print(NEEDS_A_PERSON)
         return None
     prefixes = _prefixes(config)
     try:
@@ -316,7 +318,7 @@ def cmd_belt_test(args: argparse.Namespace) -> int:
         print("--long has its own speeds and hold times, so it takes no --speed or --hold. Nothing was sent.")
         return 1
     if args.real and args.simulate is not None:
-        print("--simulate picks a simulated treadmill, so it cannot be used with --real. Nothing was sent.")
+        print(SIMULATED_OR_REAL)
         return 1
     if args.long:
         speed, hold = belt_test.LONG_SPEED, belt_test.LONG_HOLD
@@ -351,7 +353,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if config is None:
         return 1
     if args.real and args.simulate is not None:
-        print("--simulate picks a simulated treadmill, so it cannot be used with --real. Nothing was sent.")
+        print(SIMULATED_OR_REAL)
         return 1
     if not args.real and (args.name is not None or args.index is not None):
         print("--name and --index pick a real treadmill, so they need --real. Nothing was sent.")
@@ -380,12 +382,19 @@ def _simulated_for_a_run(simulate: str | None) -> SimulatedTreadmill:
 
 
 def cmd_window(args: argparse.Namespace) -> int:
-    if _load(args.config) is None:
+    config = _load(args.config)
+    if config is None:
+        return 1
+    if args.real and args.simulate is not None:
+        print(SIMULATED_OR_REAL)
         return 1
     try:
         cap = load_speed_cap(args.config)
     except (ftms.LimitError, ConfigError) as e:
         print(f"{e}. Nothing was sent.")
+        return 1
+    if args.real and not _at_a_terminal():
+        print(NEEDS_A_PERSON)
         return 1
     try:
         from treadmill import window  # only here: nothing else needs PySide6
@@ -393,8 +402,22 @@ def cmd_window(args: argparse.Namespace) -> int:
         print(f"The window needs PySide6, which cannot be loaded: {e}.")
         print("Install it with `uv sync`. The other commands, such as `treadmill run`, work without it.")
         return 1
-    return window.run(
-        _simulated_for_a_run(args.simulate), cap=cap, recordings=args.recordings, simulate=args.simulate
+    treadmill = _real_for_a_window(args, config, cap) if args.real else _simulated_for_a_run(args.simulate)
+    return window.run(treadmill, cap=cap, recordings=args.recordings, simulate=args.simulate)
+
+
+def _real_for_a_window(args: argparse.Namespace, config: Config, cap: float) -> panel.RealTreadmill:
+    """What `_pick_real` uses, for the window to do the same. Connects to nothing."""
+    prefixes = _prefixes(config)
+    return panel.RealTreadmill(
+        scan=lambda: scan(args.timeout, prefixes),
+        scan_time=args.timeout,
+        link_to=lambda address: BleakLink(address),
+        is_likely=lambda device: is_treadmill_name(device.name, prefixes),
+        close_other_apps=CLOSE_OTHER_APPS,
+        conditions=RUN_SAFETY_CONDITIONS,
+        details=tuple(_run_details(cap)),
+        confirmation=CONFIRMATION,
     )
 
 
@@ -409,10 +432,10 @@ def cmd_fitshow_status(args: argparse.Namespace) -> int:
         link = SimulatedFitShow(answer=None, range_answer=None) if args.simulate == "silent" else SimulatedFitShow()
         return status_check.run(link, args.recordings)
     if args.simulate is not None:
-        print("--simulate picks a simulated treadmill, so it cannot be used with --real. Nothing was sent.")
+        print(SIMULATED_OR_REAL)
         return 1
     if not _at_a_terminal():
-        print("--real needs a person at an interactive terminal. Nothing was sent.")
+        print(NEEDS_A_PERSON)
         return 1
     try:
         print(CLOSE_OTHER_APPS)
@@ -470,14 +493,17 @@ def build_parser() -> argparse.ArgumentParser:
     common(p_run)
     p_run.set_defaults(func=cmd_run)
 
-    p_window = sub.add_parser("window", help="drive a run from a window, on a simulated treadmill")
+    p_window = sub.add_parser("window", help="drive a run from a window, on a simulated treadmill, or with --real on the real one")
     p_window.add_argument(
         "--simulate",
         choices=simulations,
         help="a simulated treadmill that misbehaves; without this, it behaves as the real one did",
     )
     p_window.add_argument("--recordings", type=Path, default=Path("recordings"), help="folder for the recordings")
-    p_window.add_argument("--config", type=Path, default=DEFAULT_PATH, help="config file (default config.toml)")
+    p_window.add_argument(
+        "--real", action="store_true", help="move the REAL belt: pick the treadmill in the window, and type a confirmation"
+    )
+    common(p_window)
     p_window.set_defaults(func=cmd_window)
 
     p_belt = sub.add_parser("belt-test", help="start, set a speed, hold it and stop, on a simulated treadmill")

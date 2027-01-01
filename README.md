@@ -3,7 +3,7 @@
 Drives a FitShow treadmill (the owner's unit: `FS-9f1b07` in the FitShow app, advertising as `LJJ-071B9F`) over Bluetooth LE from a Mac. The app
 finds the treadmill, shows its GATT layout and prints the raw frames it sends. You can drive
 a whole **run** with single keys or from a [window](#a-run-in-a-window), and there is a **belt test** (start, set a speed, hold,
-stop). Both use a simulated treadmill by default, where nothing can move. `scan` and `listen` never send a command.
+stop). All of them use a simulated treadmill by default, where nothing can move. `scan` and `listen` never send a command.
 
 ## Install
 
@@ -147,11 +147,14 @@ within 5 seconds and kept it until the next command.
 ```sh
 uv run treadmill window                            # a simulated treadmill that behaves as the real one did
 uv run treadmill window --simulate stays-stopping  # or any other that `run` can simulate
+uv run treadmill window --real                     # MOVES THE REAL BELT, after a typed confirmation in the window
 ```
 
 The window drives the same run as `treadmill run`, with the same steps, limits, warnings and recording
-(`"command": "window"` in its first line). For now it works **only on a simulated treadmill**:
-it has no way to reach the real one. `--recordings` and `--config` work as for `run`.
+(`"command": "window"` in its first line). Without `--real` it drives **only a simulated treadmill**, and cannot be
+switched to the real one while it is open. The title and the top line always say which of the two it is.
+`--recordings`, `--config` and `--timeout` work as for `run`; for `--real` see
+[below](#the-window-on-the-real-treadmill).
 
 - **Stop** is the big red button. It acts as soon as the mouse button goes down. While the window is in front,
   **Space** is always Stop too, whichever button is selected. With another app in front, no key reaches it.
@@ -166,6 +169,7 @@ it has no way to reach the real one. `--recordings` and `--config` work as for `
   same as `y`.
 - **New run**, after a run has ended and its stop was confirmed, connects again and begins at the slowest speed.
   The belt starts only when you press Start. Each run has its own recording.
+- A run that never connected says so at the top, and why.
 
 **Leaving**: close the window, quit, press Ctrl-C in the terminal, or close the terminal. If start was sent, the app
 sends Stop first, and the window stays open until the treadmill or you confirmed the stop, or the connection dropped. Unlike
@@ -182,12 +186,35 @@ If the window's own code fails, the app sends Stop if this run may have started 
 error. During a run it also records it, as `window-error`.
 
 **Exit code**: that of the worst run, as for `run`; a run that you closed before starting anything counts as 0,
-unless its connection was lost.
+unless its connection was lost. A connection that failed counts as 1, even if a later try worked. Closing the window
+before you confirmed a treadmill is 0, also after a scan that failed.
 It is 1 after an error in the window, and when the window still hangs 5 seconds after everything else is over:
 the app is then ended without it.
 
 The window needs PySide6 (`uv sync` installs it). All other commands work without it. It is kept below 6.12,
 because later versions no longer install on macOS 13.
+
+### The window on the real treadmill
+
+`treadmill window --real` needs a person at an interactive terminal, and takes neither `--simulate` nor `--name` or
+`--index`: you pick the treadmill in the window. Close FitShow, Kinomap and other apps that use it first.
+
+1. **Scan.** It begins by itself and takes 5 seconds (`--timeout`). If macOS asks whether the app may use Bluetooth,
+   allow it. A scan that gets no answer is given up 30 seconds after its time.
+2. **Pick.** The list shows each device's name and address. Likely treadmills are marked and come first, but none is
+   picked for you. Select yours and press **Go on**. If nothing was found, or Bluetooth is off or not allowed, the
+   window says what to do; **Scan again** starts over and forgets the pick.
+3. **Confirm.** The window shows the same safety conditions, treadmill and speed cap as `run --real`. Type
+   the confirmation text exactly and press **Connect** or Enter. Nothing connects before that.
+4. **Connect.** The top says "Connecting", then "Connected", or why it failed. The belt starts only when you press Start.
+
+After a failed connection, or a run whose stop was confirmed, **New run** connects to the same treadmill again without a
+new scan or text. **Another treadmill** begins again with a scan, and whatever you pick then has to be confirmed
+anew, even the same one. Nothing is remembered once the window is closed.
+
+**Space is Stop, except while you type the confirmation**: in that text field it types a space. There is no connection
+then, so there is nothing to stop. As soon as the app begins to connect, Space is Stop again everywhere. The Stop button
+is there all the time; before a connection it only says that nothing is connected.
 
 ## Belt test
 

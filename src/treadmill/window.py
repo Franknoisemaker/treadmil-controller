@@ -1,7 +1,8 @@
 """The window of a run: buttons, keys, readings and every message. The only module that needs PySide6.
 
 It decides nothing about the treadmill: each button and key goes to `panel.Panel` as the key
-that the terminal would give to the run, and what it shows is asked from there.
+that the terminal would give to the run, and what it shows is asked from there. For the real
+treadmill it also shows the scan and the safety conditions; `Panel` checks the confirmation.
 """
 
 from __future__ import annotations
@@ -23,12 +24,15 @@ from types import TracebackType
 from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QFont, QFontMetrics, QMouseEvent, QResizeEvent
 from PySide6.QtWidgets import (
-    QApplication, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QSizePolicy,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from treadmill.control import STANDSTILL_KEY, Link
-from treadmill.panel import Panel, View
+from treadmill.devices import Device
+from treadmill.panel import Panel, RealTreadmill, ScanView, View
 from treadmill.recording import BackgroundWriter
+from treadmill.run import CHECK_BEFORE_RECONNECT
 from treadmill.session import STOP_KEY, STOP_SIGNALS
 from treadmill.terminal import FASTER_KEY, RECONNECT_KEY, SLOWER_KEY, START_KEY, KeyParser
 
@@ -38,6 +42,7 @@ LATEST_PRESS = 600.0  # seconds; an event that claims to be older has a clock of
 PRINT_TIMEOUT = 2.0  # a paused terminal must not keep the app running
 FROZEN_AFTER = 5.0  # seconds from the end of everything until a window that hangs is given up
 NO_BREAK_SPACE = "\xa0"  # Option+Space on a Mac
+LONGEST_NAME = 40  # letters; even wide ones leave room for the address
 _LETTERS = {START_KEY, FASTER_KEY, SLOWER_KEY, STANDSTILL_KEY, RECONNECT_KEY}
 _COMMAND_KEYS = (
     Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier | Qt.KeyboardModifier.AltModifier
@@ -56,6 +61,8 @@ def press_time(timestamp_ms: int) -> float:
 def heading(v: View) -> str:
     """Where the run stands, in one or two lines."""
     r = v.run.readings
+    if v.choosing:
+        return "CLOSING" if v.leaving else "NOT CONNECTED. First pick your treadmill, then confirm"
     if v.leaving and not v.over:
         if r.lost or not (v.run.started or v.run.stopping):
             return "CLOSING: disconnecting"
@@ -63,6 +70,8 @@ def heading(v: View) -> str:
             return "NOT CLOSED YET: the treadmill does not confirm the stop. Do you see the belt stand still?"
         return "CLOSING as soon as the stop is confirmed"
     if v.over:
+        if v.run.connecting and not v.leaving:
+            return f"Not connected: {v.not_connected}" if v.not_connected else "Not connected. The messages say why"
         if v.can_go_again:
             return "The run has ended" + (", and its stop was confirmed" if v.stop_confirmed else "")
         return "The run has ended. STOP WAS NOT CONFIRMED: check the belt, then close the window" if not v.leaving else "CLOSING"
@@ -90,6 +99,32 @@ def reading_texts(v: View) -> tuple[str, str, str, str]:
         "unknown" if r.elapsed_s is None else f"{r.elapsed_s // 60}:{r.elapsed_s % 60:02}",
         "none" if r.waiting_kmh is None else f"{r.waiting_kmh:.1f} km/h",
     )
+
+
+def shown_name(device: Device) -> str:
+    """A stranger's device can have any name: not too long, no line breaks, nothing that turns the text around."""
+    name = device.name or ""
+    if not name.strip():
+        return "(no name)"
+    name = name if len(name) <= LONGEST_NAME else f"{name[:LONGEST_NAME]}…"
+    return "".join(c if c.isprintable() else "\N{REPLACEMENT CHARACTER}" for c in name)
+
+
+def device_row(device: Device, likely: bool) -> str:
+    """The name has a line of its own, so that no name can pass for the mark."""
+    return f"{shown_name(device)}\n{device.address}" + ("   <- likely treadmill" if likely else "")
+
+
+def scan_text(scan: ScanView, is_likely: Callable[[Device], bool]) -> str:
+    if scan.running:
+        return "Scanning for Bluetooth devices ... If macOS asks whether this app may use Bluetooth, allow it."
+    if scan.problem:
+        return scan.problem
+    if not scan.devices:
+        return f"No Bluetooth device was found. {CHECK_BEFORE_RECONNECT} Then scan again."
+    if not any(map(is_likely, scan.devices)):
+        return f"None of these looks like a treadmill. {CHECK_BEFORE_RECONNECT} Then scan again, or pick one anyway."
+    return 'Pick your treadmill, then press "Go on". Likely ones come first. Nothing is connected yet.'
 
 
 # --- its parts ---------------------------------------------------------------
@@ -189,18 +224,144 @@ class StopButton(Button):
             self._act(time.monotonic())
 
 
+def _row(*cells: QWidget | None) -> QHBoxLayout:
+    """Cells of the same width; None leaves one empty."""
+    line = QHBoxLayout()
+    for cell in cells:
+        line.addWidget(QWidget() if cell is None else cell, 1)
+    return line
+
+
+def _page() -> tuple[QWidget, QVBoxLayout]:
+    page = QWidget()
+    layout = QVBoxLayout(page)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(8)
+    return page, layout
+
+
+class Stage(QStackedWidget):
+    """For the real treadmill: the list and the confirmation, in the place of the run's readings and Start.
+
+    In the bottom rows nothing that goes on lies over Start, or over what comes next: a double click does one thing.
+    """
+
+    HEIGHT = 408
+
+    def __init__(self, panel: Panel, real: RealTreadmill, run_page: QWidget) -> None:
+        super().__init__()
+        self._panel, self._real, self._run_page = panel, real, run_page
+        self._scan = ScanView()  # as shown
+        self._picked: Device | None = None
+        self.setFixedHeight(self.HEIGHT)
+
+        self._list_page, layout = _page()
+        self.other_apps = Fitted(24, 13, bold=True)
+        self.other_apps.show_text(real.close_other_apps)
+        self.status = Fitted(56, 14)
+        self.devices = QListWidget()
+        self.devices.setSpacing(3)
+        self.devices.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.devices.itemSelectionChanged.connect(self._selected)
+        self.go_on = Button("Go on", lambda _at: self._go_on())
+        self.scan_again = Button("Scan again", lambda _at: self._scan_again())
+        layout.addWidget(self.other_apps)
+        layout.addWidget(self.status)
+        layout.addWidget(self.devices, 1)
+        layout.addLayout(_row(None, self.go_on, self.scan_again))
+
+        self._confirm_page, layout = _page()
+        self.conditions = Fitted(260, 14)
+        self.conditions.show_text(real.conditions)
+        self.details = Fitted(62, 14, bold=True)
+        self.prompt = Fitted(20, 13)
+        self.prompt.show_text(f'To connect, type "{real.confirmation}" here. Nothing connects before that.')
+        self.back = Button("Back to the list", lambda _at: self._back())
+        self.typed = QLineEdit()
+        self.typed.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.typed.setMinimumHeight(32)
+        self.typed.returnPressed.connect(self._connect)
+        self.connect_button = Button("Connect", lambda _at: self._connect())
+        layout.setSpacing(6)
+        for text in (self.conditions, self.details, self.prompt):
+            layout.addWidget(text)
+        layout.addLayout(_row(self.back, self.typed, self.connect_button))
+
+        for page in (self._run_page, self._list_page, self._confirm_page):
+            self.addWidget(page)
+
+    @property
+    def typing(self) -> bool:
+        """Keys belong to the text field. Asked of the panel, because what is shown may be older than a run."""
+        return self.typed.hasFocus() and self._panel.choosing
+
+    def show_view(self, v: View) -> None:
+        if not v.choosing:
+            self._forget()
+            self.setCurrentWidget(self._run_page)
+            return
+        if v.scan != self._scan:
+            if v.scan.number != self._scan.number:
+                self._forget()
+            self._scan = v.scan
+            self.devices.clear()
+            self.devices.addItems([device_row(d, self._real.is_likely(d)) for d in v.scan.devices])
+            self.status.show_text(scan_text(v.scan, self._real.is_likely))
+        self.scan_again.setEnabled(not v.scan.running)
+        self._selected()
+        self.setCurrentWidget(self._confirm_page if self._picked else self._list_page)
+
+    def _forget(self) -> None:
+        self._picked = None
+        self.typed.setText("")  # unlike `clear`, this cannot be undone
+        self.typed.clearFocus()
+
+    def _selected(self) -> None:
+        self.go_on.setEnabled(bool(self.devices.selectedIndexes()))
+
+    def _go_on(self) -> None:
+        # Not the current row: Qt makes the first one current as soon as the list gets the focus.
+        if rows := self.devices.selectedIndexes():
+            self._picked = device = self._scan.devices[rows[0].row()]
+            self.details.show_text(
+                "\n".join([f"Treadmill: {shown_name(device)} ({device.address}).", *self._real.details])
+            )
+            self.setCurrentWidget(self._confirm_page)
+            self.typed.setFocus()
+
+    def _back(self) -> None:
+        self._forget()
+        self.devices.clearSelection()
+        self.setCurrentWidget(self._list_page)
+
+    def _scan_again(self) -> None:
+        self._panel.scan_again()
+        self.show_view(self._panel.view())
+
+    def _connect(self) -> None:
+        if self._picked is None:
+            return
+        if self._panel.connect(self._picked, self.typed.text()):
+            self.show_view(self._panel.view())
+        else:
+            self.typed.setFocus()
+            self.typed.selectAll()
+
+
 class Window(QWidget):
     def __init__(self, panel: Panel) -> None:
         super().__init__()
         self._panel = panel
         self._parser = KeyParser()
-        self.setWindowTitle("Treadmill" + (" (SIMULATED)" if panel.simulated else ""))
+        self.setWindowTitle(f"Treadmill ({'SIMULATED' if panel.simulated else 'REAL'})")
 
         which = f" ({panel.simulate})" if panel.simulate else ""
         self.notice = Fitted(24, 15, bold=True)
-        self.notice.show_text(f"SIMULATED treadmill{which}: nothing will move." if panel.simulated else "")
-        self.heading = Fitted(44, 19, bold=True)
-        self.warning = Fitted(130, 20, bold=True)
+        self.notice.show_text(
+            f"SIMULATED treadmill{which}: nothing will move." if panel.simulated else "REAL treadmill: the belt can move."
+        )
+        self.heading = Fitted(60 if panel.real else 44, 19, bold=True)
+        self.warning = Fitted(226 if panel.real else 130, 20, bold=True)
         self.values = [Fitted(46, 36, bold=True) for _ in range(4)]
 
         def key(key: str) -> Callable[[float], None]:
@@ -216,6 +377,7 @@ class Window(QWidget):
         self.confirm.setSizePolicy(keeps_space)
         self.confirm.hide()
         self.new_run = Button("New run", lambda _at: panel.new_run(), height=40)
+        self.another = Button("Another treadmill", lambda _at: panel.another_treadmill(), height=40) if panel.real else None
         self.messages = QPlainTextEdit(readOnly=True)
         self.messages.setMinimumHeight(90)
         # An open menu would swallow the first press on Stop.
@@ -233,16 +395,19 @@ class Window(QWidget):
             readings.addWidget(QLabel(caption), row, column)
             readings.addWidget(self.values[n], row + 1, column)
             readings.setColumnStretch(column, 1)
-        layout.addLayout(readings)
-        layout.addWidget(self.warning)
-        for row in ((self.start, self.faster, self.slower), (self.stop,), (self.confirm, self.new_run)):
-            line = QHBoxLayout()
-            for button in row:
-                line.addWidget(button, 1)
-            layout.addLayout(line)
+        run_page, run_layout = _page() if panel.real else (None, layout)
+        run_layout.addLayout(readings)
+        run_layout.addWidget(self.warning)
+        run_layout.addLayout(_row(self.start, self.faster, self.slower))
+        self.stage = Stage(panel, panel.real, run_page) if panel.real else None
+        if self.stage:
+            layout.addWidget(self.stage)
+        layout.addLayout(_row(self.stop))
+        layout.addLayout(_row(self.confirm, self.new_run, *([self.another] if self.another else [])))
         layout.addWidget(self.messages, 1)
-        self.setMinimumSize(460, layout.minimumSize().height())
-        self.resize(560, self.minimumHeight() + 60)
+        width = 640 if panel.real else 460  # the lines of the safety conditions are long
+        self.setMinimumSize(width, layout.minimumSize().height())
+        self.resize(max(560, width), self.minimumHeight() + 60)
 
         self.refresh()
         QApplication.instance().installEventFilter(self)
@@ -276,6 +441,9 @@ class Window(QWidget):
             )
             self.warning.show_text(v.alert)
         self.new_run.setEnabled(v.can_go_again)
+        if self.stage:
+            self.another.setEnabled(v.can_go_again)
+            self.stage.show_view(v)
         self.heading.show_text(heading(v))
         for label, text in zip(self.values, reading_texts(v)):
             label.show_text(text)
@@ -296,14 +464,20 @@ class Window(QWidget):
         if kind == QEvent.Type.KeyPress:
             return self._key_pressed(event)
         if kind == QEvent.Type.KeyRelease:
-            return _is_space(event)
+            return _is_space(event) and not self._typing
         if kind == QEvent.Type.Quit and not self._panel.done:
             event.ignore()
             self._panel.leave(time.monotonic())
             return True
         return False
 
+    @property
+    def _typing(self) -> bool:
+        return self.stage is not None and self.stage.typing
+
     def _key_pressed(self, event: QEvent) -> bool:
+        if self._typing:
+            return False
         at = press_time(event.timestamp())
         if _is_space(event):
             self._panel.press(STOP_KEY, at)
@@ -411,12 +585,12 @@ def _give_up_a_frozen_window(panel: Panel, gone: threading.Event, printer: Backg
 # --- the command -------------------------------------------------------------
 
 
-def run(link: Link, *, cap: float, recordings: Path, simulate: str | None = None, **timeouts: float) -> int:
+def run(treadmill: Link | RealTreadmill, *, cap: float, recordings: Path, simulate: str | None = None, **timeouts: float) -> int:
     """Open the window, until the owner leaves; returns the exit code."""
     app = QApplication.instance() or QApplication(["treadmill"])
     app.setApplicationDisplayName("Treadmill")
     app.setQuitOnLastWindowClosed(False)
-    panel = Panel(link, cap=cap, recordings=recordings, simulate=simulate, **timeouts)
+    panel = Panel(treadmill, cap=cap, recordings=recordings, simulate=simulate, **timeouts)
     printer = BackgroundWriter(_write_out)
     errors = Errors(panel, printer.put)
     window = Window(panel)
