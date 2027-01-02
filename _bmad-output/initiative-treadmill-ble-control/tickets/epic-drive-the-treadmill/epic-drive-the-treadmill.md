@@ -91,4 +91,5 @@ The owner sets a speed from the Mac and the running belt changes, and stop works
 - Decision: 2026-12-27 — the physical stop is the power plug (OQ-6, first part).
 - Decision: 2026-12-27 — the FitShow app cannot start the belt (owner), so the plug cannot be tried before this app first moves it; C5 changed accordingly.
 - Decision: 2026-12-27 — no epic PRD; the parent PRD settles this epic at personal stakes.
+- Decision: 2027-01-01 — 2.9 is added (owner): the screen stays on during every run, and a late "idle" report no longer ends a good run (DW-10). The real workout from the window (3.5) waits for it.
 - Waits on epic-connect-to-the-treadmill because: it needs the connection and the recorded channels and limits.

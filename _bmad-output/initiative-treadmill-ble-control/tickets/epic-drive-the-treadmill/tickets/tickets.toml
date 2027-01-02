@@ -95,3 +95,15 @@ after = [3]
 hitl = false
 risk = "medium"
 refine = true
+
+[[entry]]
+id = 9
+type = "story"
+title = "The screen stays on and a good run is not stopped"
+description = "The app keeps the Mac awake but lets the screen go dark and lock, so the first press of Stop may be lost. It now keeps the screen on during every run, and a late 'idle' report from before Start no longer ends a good run."
+verify = "pytest shows that the screen is kept on from connecting to the end of a run or belt test, in the terminal and the window, and that a late 'idle' after Start does not stop the run while a real end still does."
+covers = ["R1", "R3"]
+after = [4]
+hitl = false
+risk = "high"
+refine = true
