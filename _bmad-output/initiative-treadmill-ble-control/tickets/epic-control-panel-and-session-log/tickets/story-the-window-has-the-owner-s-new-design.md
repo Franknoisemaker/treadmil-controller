@@ -5,7 +5,7 @@ title: "The window has the owner's new design"
 parent: epic-control-panel-and-session-log
 covers: [R1, R2, R3, R4]
 after: [4, "2.9"]
-refined: false
+refined: true
 hitl: false
 risk: high
 ---
@@ -94,8 +94,9 @@ The owner redesigned the window in Google Stitch. This story gives the existing 
 
 - Decision: 2027-01-01 — a story of its own before 3.5 (owner).
 - Decision: 2027-01-01 — dark theme only, the window keeps the name Treadmill, and the window's behaviour wins over the design file's script (proposed to the owner, who then asked for the story).
+- Decision: 2027-01-01 — the criteria are approved as written, to be built once 2.9 is done (owner).
 - Finding: 2027-01-01 — the design file differs from the app in behaviour: Faster starts the belt, steps are 0.5 km/h, the top is 20 km/h, and it says "The belt is at rest" as soon as Stop is pressed. None of that is wanted.
-- Assumption: the design's Stop is made taller, because in the file it has little more area than Start.
-- Assumption: Reconnect sits in the header as in the design, always visible, and can be pressed only when it can be now.
+- Decision: 2027-01-01 — the design's Stop is made taller, because in the file it has little more area than Start.
+- Decision: 2027-01-01 — Reconnect sits in the header as in the design, always visible, and can be pressed only when it can be now.
 - The design's fonts are Wix Madefor Display, Instrument Sans and Spline Sans Mono, and its icons are Material Symbols Outlined. The builder checks their licences before adding them.
 - High risk: Stop or a warning that is harder to find matters with someone on the belt. Extra check: before 3.5 the owner does a simulated run in the new window, standing where they will stand on the belt.
