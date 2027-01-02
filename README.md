@@ -116,9 +116,14 @@ started, the app has by then already sent Stop itself, because the speed was no 
 The exception is after a reconnect: until the app has seen the belt run since then, it sends no Stop
 by itself, and you have to press Space.
 
-**The Mac stays awake** from connecting to the end of a run or belt test, through macOS's
-`caffeinate`. If that cannot run, the app warns and goes on. Closing the lid still puts a
-MacBook to sleep.
+**The screen stays on and the Mac awake** from connecting until a run or belt test has ended and the
+treadmill is disconnected, also while the connection is lost or Stop is not yet confirmed. So the
+screen saver does not start, the Mac does not lock by itself, and the first press of Stop is not
+lost to waking the screen. macOS's `caffeinate` does this; it changes no settings, and however the
+app ends, the Mac then sleeps as you have set it. If `caffeinate` does not work when the run begins,
+the app warns that the screen may go dark, that the first press of Stop may then be lost, and that the Mac may go to
+sleep; the run goes on. Closing the lid still puts a MacBook to sleep, and you can still lock the
+Mac yourself.
 
 **Exit code**: 0 when the treadmill confirmed your Stop in time, nothing went wrong and the
 recording is complete; otherwise 1. That can be 0 after a drop too, if you reconnected and your last
@@ -370,7 +375,11 @@ notice a belt that runs faster than its setting.
   for; they begin again each time that speed has dropped by 0.1 km/h,
 - the treadmill no longer reports the speed it is set to, for more than 3 seconds,
 - the treadmill reports an error, the safety key, or that it was stopped or paused by
-  somebody else.
+  somebody else,
+- the treadmill reports idle or ended after it had reported a countdown or running
+  (on the FitShow channel, `fff1`). If it has reported neither there since start, such a report
+  may be a late one from before it: it then counts only when it still comes 2 seconds after the
+  first set speed above 0.
 
 **Stop is accepted** when the treadmill, asked after Stop was sent, reports that it is stopping,
 ended or idle. While it goes on reporting that, the app sends no further Stop, also when you

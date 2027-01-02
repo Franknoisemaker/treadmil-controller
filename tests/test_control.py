@@ -309,7 +309,7 @@ def test_silence_and_letting_go_have_the_approved_times():
 
 def test_the_approved_limits_are_the_defaults():
     c = Controller(SimulatedTreadmill())
-    assert (c._plug_interval, c._watch_time, c._too_fast_time) == (5, 10, 3)
+    assert (c._plug_interval, c._watch_time, c._too_fast_time, c._late_rest_time) == (5, 10, 3, 2)
     assert (c._stop_try_timeout, c._poll_interval, c._fresh_for) == (1, 1, 3)
     assert (c._stop_grace, c._retry_delay) == (0.4, 0.4)
 
@@ -1458,15 +1458,145 @@ async def test_a_resting_state_from_before_the_belt_was_active_does_not_count(r)
         r.c.check_running()
 
 
-@scenario(timeouts={"state_timeout": 0.05, "poll_interval": 60})
-async def test_a_speed_alone_marks_the_belt_as_active(r):
+@pytest.mark.parametrize(
+    "channel, raw, name",
+    [
+        ("2ada", b"\x02\x01", "stopping"), ("fff1", status(0x04), "stopping"),
+        ("2ada", b"\x02\x02", "paused"), ("fff1", status(0x0A), "paused"), ("fff1", status(0x05), "error"),
+        ("2ada", b"\x03", "safety key"), ("fff1", status(0x06), "safety key"),
+    ],
+)
+def test_after_a_speed_alone_any_other_end_ends_the_run_at_once(channel, raw, name):
+    @scenario(timeouts={"state_timeout": 0.05, "poll_interval": 60})
+    async def body(r):
+        r.sim.quiet.add("state")
+        await r.moving()
+        assert r.c.state.code == 0x00 and r.c.was_active
+        r.sim.send(channel, raw)
+        with pytest.raises(RunEnded, match=name):
+            r.c.check_running()
+        r.sim.quiet.clear()
+
+    body()
+
+
+# The treadmill is only asked when the app wants it at once: the next regular question is a minute away.
+LATE = dict(**QUIET, stopping=0, timeouts={"state_timeout": 0.02, "poll_interval": 60, "late_rest_time": 0.15})
+RESTING = [0x00, 0x01]
+
+
+async def only_a_speed(r, units=100):
+    """Started, and a set speed was reported, but no state since; returns how many questions were asked."""
+    r.sim.send("2acd", data(0))
+    await r.c.learn()
     r.sim.quiet.add("state")
-    await r.moving()
-    assert r.c.state.code == 0x00
-    r.sim.send("2ada", b"\x02\x01")
-    with pytest.raises(RunEnded, match="stopping"):
-        r.c.check_running()
+    await r.c.start()
+    await asyncio.sleep(0.02)
+    r.sim.send("2acd", data(units))
+    return questions(r)
+
+
+def questions(r):
+    return r.sim.writes.count(STATUS_QUESTION)
+
+
+def late(body):
+    """The test `body(r, state)` for each resting state."""
+
+    @pytest.mark.parametrize("state", RESTING)
+    def test(state):
+        @scenario(**LATE)
+        async def with_state(r):
+            await body(r, state)
+
+        with_state()
+
+    test.__name__ = body.__name__
+    return test
+
+
+@late
+async def test_a_late_resting_report_does_not_end_a_good_run(r, state):
+    asked = await only_a_speed(r)
+    r.sim.send("fff1", status(state))
+    r.c.check_running()
+    r.sim.send("fff1", status(0x03))
+    await asyncio.sleep(0.25)
+    r.c.check_running()
+    assert r.sim.commands == [START] and questions(r) == asked  # nothing left to find out
     r.sim.quiet.clear()
+    r.sim.send("fff1", status(state))  # this one is the end, at once
+    with pytest.raises(RunEnded, match="without a command from this app"):
+        r.c.check_running()
+
+
+@late
+async def test_a_late_resting_report_and_then_silence_is_no_end(r, state):
+    asked = await only_a_speed(r)
+    r.sim.send("fff1", status(state))
+    await asyncio.sleep(0.3)
+    r.c.check_running()
+    assert r.sim.commands == [START] and questions(r) == asked + 1
+    r.sim.quiet.clear()
+    r.sim.send("fff1", status(0x03))
+
+
+@pytest.mark.parametrize("back_to_0", [False, True])
+@pytest.mark.parametrize("state", RESTING)
+def test_a_belt_that_never_became_active_is_stopped_after_the_time(state, back_to_0):
+    @scenario(**LATE)
+    async def body(r):
+        await only_a_speed(r)
+        began = time.monotonic()
+        r.sim.running, r.sim.state = False, state
+        r.sim.quiet.clear()
+        r.sim.send("fff1", status(state))
+        await asyncio.sleep(0.05)
+        timer = r.c._rest_timer
+        r.sim.send("2acd", data(0 if back_to_0 else 100))
+        assert timer and r.c._rest_timer is timer  # the time does not begin again
+        r.sim.send("fff1", status(state))
+        r.c.check_running()
+        await r.until(lambda: r.sim.commands == [START, STOP])
+        assert time.monotonic() - began > 0.14
+        assert "without a command from this app" in r.c.end_reason and not r.c.stopped_by_owner
+
+    body()
+
+
+@late
+async def test_running_on_the_other_channels_does_not_show_that_a_resting_report_is_new(r, state):
+    await only_a_speed(r)
+    r.sim.send("2ad3", b"\x00\x0d")
+    r.sim.send("2ada", b"\x04")
+    r.sim.send("fff1", status(state))
+    r.c.check_running()
+    r.sim.running, r.sim.state = False, state
+    r.sim.quiet.clear()
+    await r.until(lambda: r.sim.commands == [START, STOP])
+
+
+@late
+async def test_without_a_set_speed_a_resting_report_never_ends_the_run(r, state):
+    asked = await only_a_speed(r, units=0)
+    r.sim.send("fff1", status(state))
+    await asyncio.sleep(0.25)
+    r.sim.send("fff1", status(state))
+    r.c.check_running()
+    assert r.sim.commands == [START] and questions(r) == asked
+    r.sim.quiet.clear()
+
+
+@scenario(**LATE)
+async def test_a_run_that_ended_meanwhile_gets_no_question_for_that_time(r):
+    await only_a_speed(r)
+    r.sim.quiet.clear()
+    assert r.c._rest_timer
+    assert (await r.finish()).confirmed and r.c._rest_timer is None
+    asked = questions(r)
+    r.sim.send("2acd", data(100))
+    await asyncio.sleep(0.25)
+    assert questions(r) == asked and r.sim.commands == [START, STOP]
 
 
 @pytest.mark.parametrize("active", [False, True])

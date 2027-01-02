@@ -165,6 +165,25 @@ async def test_only_the_latest_early_speed_is_sent_and_only_once_running(s):
     assert names[-1] == "running"
 
 
+@scenario(timeouts={"late_rest_time": 0.5})
+async def test_a_run_survives_a_late_resting_report(s):
+    await s.ready()
+    s.sim.quiet.add("state")
+    s.run.start()
+    s.run.faster()
+    await s.until(lambda: s.c.start_attempted and s.c.set_kmh)
+    s.sim.send("fff1", fitshow.encode_frame(b"\x51\x00"))
+    assert s.c.state.code == fitshow.IDLE and not s.c._active_reported and s.run.readings().waiting_kmh == 1.8
+    assert not s.c.has_ended
+    await s.until(lambda: s.sim.running)
+    s.sim.quiet.clear()
+    await s.until(lambda: s.heard("took over 1.8 km/h"))
+    await asyncio.sleep(0.6)  # also beyond the time for late reports
+    assert s.sim.commands == [START, speed(1.8)] and not s.c.has_ended
+    assert await s.stop() == 0
+    assert s.sim.commands == [START, speed(1.8), STOP]
+
+
 @scenario(countdown=30)
 async def test_stop_cancels_a_waiting_speed(s):
     await s.ready()
@@ -442,7 +461,7 @@ async def test_a_start_that_cannot_be_written_ends_the_run(s):
     assert s.sim.commands == [START, STOP] and "'start' could not be written" in s.end["outcome"]
 
 
-def test_the_mac_is_kept_awake_from_connecting_until_stop_is_confirmed(monkeypatch):
+def test_the_mac_and_its_screen_are_kept_awake_until_disconnected(monkeypatch):
     log = []
 
     class Logs(SimulatedTreadmill):
@@ -450,19 +469,55 @@ def test_the_mac_is_kept_awake_from_connecting_until_stop_is_confirmed(monkeypat
             log.append("connect")
             await super().connect(on_drop)
 
-    @scenario(sim=Logs(tick=0.02, latency=0.002, **cli.LIKE_REAL))
-    async def body(s):
-        @contextlib.contextmanager
-        def keep_awake(_say):
-            log.append("awake")
-            yield
-            log.append(("may sleep", s.c.stop_result.confirmed))
+        async def close(self):
+            await super().close()
+            log.append("close")
 
-        monkeypatch.setattr(session, "keep_awake", keep_awake)
+    @contextlib.contextmanager
+    def keep_awake(_say):
+        log.append("awake")
+        yield
+        log.append("may sleep")
+
+    monkeypatch.setattr(session, "keep_awake", keep_awake)
+
+    @scenario(sim=Logs(tick=0.02, latency=0.002, ignores_stop=10**9, **cli.LIKE_REAL))
+    async def body(s):
         await s.going()
         assert log == ["awake", "connect"]
-        await s.stop()
-        assert log == ["awake", "connect", ("may sleep", True)]
+        await drop(s)
+        await asyncio.sleep(0.05)
+        assert log == ["awake", "connect", "close"]  # lost, and still awake
+        s.sim.refuses = 1
+        s.run.reconnect()
+        await s.until(lambda: s.heard("Could not reconnect"))
+        await reconnect_to_a_moving_belt(s)
+        so_far = ["awake", "connect", "close", "connect", "close", "connect"]
+        assert log == so_far
+        s.run.stop(time.monotonic())
+        await s.until(lambda: STOP in s.sim.commands)
+        await asyncio.sleep(0.05)
+        assert log == so_far and not s.running.done()  # Stop is not confirmed
+        s.sim.ignores_stop = 0
+        await s.running
+        assert s.end["stop_confirmed"] and log == [*so_far, "close", "may sleep"]
+
+    body()
+
+
+@pytest.mark.keeps_awake
+@pytest.mark.parametrize("caffeinate", ["/nowhere/caffeinate", "/usr/bin/false"])
+def test_a_screen_that_cannot_be_kept_on_changes_nothing_else(monkeypatch, caffeinate):
+    monkeypatch.setattr(session, "CAFFEINATE", caffeinate)
+
+    @scenario()
+    async def body(s):
+        await s.going()
+        await s.until(lambda: s.heard("The screen may go dark"))
+        assert await s.stop() == 0
+        assert sum("The screen may go dark" in text for text in s.said) == 1
+        assert s.sim.commands == [START, STOP] and s.end["stop_confirmed"]
+        assert next(e for e in s.entries if e["data"] == STOP)["since_stop_ms"] < 500
 
     body()
 
@@ -603,6 +658,16 @@ async def test_a_moving_belt_is_handed_back(s):
     assert await s.stop() == 0
     assert s.sim.commands[-2:] == [speed(3.0), STOP] and s.sim.commands.count(START) == 1
     assert next(e for e in s.entries if e["data"] == STOP)["since_stop_ms"] < 500 and s.end["stop_confirmed"]
+
+
+@scenario(timeouts={"late_rest_time": 60})
+async def test_after_a_reconnect_the_end_of_a_moving_belt_is_noticed_at_once(s):
+    await s.going()
+    await drop(s)
+    await reconnect_to_a_moving_belt(s)
+    s.sim.send("fff1", fitshow.encode_frame(b"\x51\x00"))
+    assert s.c.has_ended and "without a command from this app: idle" in s.c.end_reason
+    assert await s.running == 1 and s.sim.commands == [START, STOP]
 
 
 @scenario(timeouts={"too_fast_time": 0.05}, cap=4.0)

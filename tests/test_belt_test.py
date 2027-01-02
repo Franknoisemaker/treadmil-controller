@@ -126,6 +126,31 @@ def test_the_short_test_runs_at_its_speed_although_the_countdown_drops_speeds(tm
     assert round(change.kmh, 1) == 3.2 and change.kept
 
 
+@pytest.mark.parametrize("long, faults", [(False, {}), (True, {}), (False, dict(ignores_stop=3)), (False, dict(drops_after=3))])
+def test_the_mac_and_its_screen_are_kept_awake_until_disconnected(tmp_path, monkeypatch, long, faults):
+    log = []
+
+    class Logs(SimulatedTreadmill):
+        async def connect(self, on_drop):
+            log.append("connect")
+            await super().connect(on_drop)
+
+        async def close(self):
+            await super().close()
+            log.append("close")
+
+    @contextlib.contextmanager
+    def keep_awake(_say):
+        log.append("awake")
+        yield
+        log.append("may sleep")
+
+    monkeypatch.setattr(session, "keep_awake", keep_awake)
+    _, _, entries = rehearse(tmp_path, sim=Logs(tick=0.01, latency=0.002, **faults), hold=0.1,
+                             timeouts={"stop_try_timeout": 0.05, "long": long})
+    assert STOPS in commands(entries) and log == ["awake", "connect", "close", "may sleep"]
+
+
 def test_space_stops_a_belt_test(tmp_path, monkeypatch):
     sim = SimulatedTreadmill(tick=0.01, latency=0.002)
 

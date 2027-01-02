@@ -147,6 +147,7 @@ class Controller:
         poll_interval: float = 1.0,
         fresh_for: float = 3.0,  # how long a report counts as current
         too_fast_time: float = 3.0,
+        late_rest_time: float = 2.0,  # from the first set speed above 0; see `_on_state`
         stop_try_timeout: float = 1.0,  # Stop's write, and then a state that shows it was accepted
         stop_grace: float = 0.4,  # for that state, before Ctrl-C again sends Stop again
         retry_delay: float = 0.4,  # after a Stop that could not be written; it may have arrived after all
@@ -174,6 +175,7 @@ class Controller:
         self._poll_interval = poll_interval
         self._fresh_for = fresh_for
         self._too_fast_time = too_fast_time
+        self._late_rest_time = late_rest_time
         self._stop_try_timeout = stop_try_timeout
         self._stop_grace = stop_grace
         self._retry_delay = retry_delay
@@ -244,6 +246,9 @@ class Controller:
         self._asked_speed = ftms.MIN_UNITS  # 0.01 km/h; what "too fast" is measured against
         self._falling_from: int | None = None
         self._too_fast_timer: asyncio.TimerHandle | None = None
+        self._active_reported = False  # a countdown or running on fff1, since start
+        self._rest_counts = False  # even without that: `late_rest_time` is over
+        self._rest_timer: asyncio.TimerHandle | None = None
 
         # Stop. An "action" is what asks for it: the owner, the test's end, a failure, a new start.
         self._stop_task: asyncio.Task[StopResult] | None = None
@@ -368,7 +373,7 @@ class Controller:
             return
         if time.monotonic() - min(self._state_at, self._speed_at) > self._fresh_for:
             return
-        self.start_attempted = self.was_active = True
+        self.start_attempted = self.was_active = self._active_reported = True
         # Whatever it is set to now is what counts: else a faster belt would be stopped as too fast.
         self._asked_speed = max(ftms.MIN_UNITS, self._speed)
         self._record("taken-over", state=str(self.state), set_kmh=self._speed / 100)
@@ -847,15 +852,22 @@ class Controller:
             self._say(f"The treadmill's speed unit: {name}.")
 
     def _on_state(self, state: fitshow.State) -> None:
-        """End the run when the treadmill ended it, or somebody at the treadmill did."""
+        """End the run when the treadmill ended it, or somebody at the treadmill did.
+
+        A resting state can be a late report from before start, even after the first set speed above 0.
+        It counts once a countdown or running was reported, or when it still comes `late_rest_time` after that speed.
+        """
         if not self.start_attempted:
             return
         if state.code in ACTIVE:
-            self.was_active = True
+            self.was_active = self._active_reported = True
+            self._clear_rest_timer()
             return
         if self._ended.is_set():
             return
-        if state.code in STOP_ACCEPTED:
+        if state.code in AT_REST:
+            ended = self._active_reported or self._rest_counts
+        elif state.code == fitshow.STOPPING:
             ended = self.was_active  # before that, it is still about the time before start
         else:
             ended = state.code in (fitshow.PAUSED, fitshow.ERROR, fitshow.SAFETY_KEY)
@@ -870,12 +882,30 @@ class Controller:
         self._take_over()
         if self._speed:
             self.was_active = self.was_active or self.start_attempted
+            self._time_late_rest()
         if self._accepted():
             # Only after a 0 since then: the reported speed can lag behind the state by a second.
             if self._speed and self._zero_since_accepted:
                 self._starts_again(f"the treadmill is set to {self._speed / 100:.1f} km/h again")
             self._zero_since_accepted = not self._speed
         self._check_too_fast()
+
+    def _time_late_rest(self) -> None:
+        """At a set speed above 0: begin `late_rest_time`, once, if it is needed."""
+        if not self.start_attempted or self._active_reported or self._ended.is_set():
+            return
+        if self._rest_timer is None and not self._rest_counts:
+            self._rest_timer = asyncio.get_running_loop().call_later(self._late_rest_time, self._late_rest_over)
+
+    def _late_rest_over(self) -> None:
+        self._rest_timer = None
+        self._rest_counts = True
+        self._ask_now()  # only a report from now on counts, and the next regular question may be a second away
+
+    def _clear_rest_timer(self) -> None:
+        if self._rest_timer:
+            self._rest_timer.cancel()
+            self._rest_timer = None
 
     # --- too fast ---
 
@@ -983,6 +1013,7 @@ class Controller:
         self.end_reason = reason
         self._ended.set()
         self._clear_too_fast()
+        self._clear_rest_timer()
         current = asyncio.current_task()
         for task in self._sends:
             if task is not current:

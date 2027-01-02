@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -63,7 +64,7 @@ def test_caffeinate_runs_in_its_own_session_and_ends_with_the_run(tmp_path, monk
             time.sleep(0.01)
         pid, *args = log.read_text().split()
         seen.append(int(pid))
-        assert args == ["-i", "-w", str(os.getpid())]
+        assert args == ["-d", "-i", "-w", str(os.getpid())]
         assert os.getsid(int(pid)) == int(pid) != os.getsid(0)
 
     awake(said, body)
@@ -72,12 +73,19 @@ def test_caffeinate_runs_in_its_own_session_and_ends_with_the_run(tmp_path, monk
         os.kill(seen[0], 0)
 
 
+def assert_warns(text):
+    assert text.startswith("WARNING: could not keep the screen on and the Mac awake")
+    for part in ("screen may go dark", "first press of Stop may then be lost", "may also go to sleep"):
+        assert part in text
+
+
 @pytest.mark.keeps_awake
 def test_without_caffeinate_the_run_goes_on_with_a_warning(monkeypatch):
     monkeypatch.setattr(session, "CAFFEINATE", "/nowhere/caffeinate")
     said = []
     awake(said, lambda: said.append("went on"))
-    assert "WARNING: could not keep the Mac awake" in said[0] and said[1:] == ["went on"]
+    assert_warns(said[0])
+    assert said[1:] == ["went on"]
 
 
 @pytest.mark.keeps_awake
@@ -91,22 +99,57 @@ def test_a_caffeinate_that_ends_at_once_is_told(monkeypatch):
 
     asyncio.run(main())
     assert len(said) == 1 and "ended with code 1" in said[0]
+    assert_warns(said[0])
+
+
+BOTH = {"PreventUserIdleDisplaySleep", "PreventUserIdleSystemSleep"}
+a_mac = pytest.mark.skipif(sys.platform != "darwin", reason="pmset is a Mac's")
+
+
+def assertions(pid):
+    """What macOS says that caffeinate holds for this process."""
+    found, kind = set(), None
+    for line in subprocess.run(["pmset", "-g", "assertions"], capture_output=True, text=True).stdout.splitlines():
+        if m := re.search(r"\(caffeinate\).* (\w+) named:", line):
+            kind = m[1]
+        elif re.search(rf"on behalf of Process ID {pid}\b", line):
+            found.add(kind)
+    return found
+
+
+def become(pid, expected):
+    """Wait until macOS lists just these."""
+    end = time.monotonic() + 5
+    while assertions(pid) != expected and time.monotonic() < end:
+        time.sleep(0.05)
+    return assertions(pid) == expected
 
 
 @pytest.mark.keeps_awake
-@pytest.mark.skipif(sys.platform != "darwin", reason="pmset is a Mac's")
-def test_the_mac_itself_says_that_it_stays_awake():
-    def asserted():
-        out = subprocess.run(["pmset", "-g", "assertions"], capture_output=True, text=True).stdout
-        return f"on behalf of Process ID {os.getpid()}" in out
-
+@a_mac
+def test_the_mac_itself_says_that_it_and_its_screen_stay_awake():
     seen = []
+    awake([], lambda: seen.append(become(os.getpid(), BOTH)))
+    assert seen == [True] and assertions(os.getpid()) == set()
 
-    def body():
-        end = time.monotonic() + 5
-        while not asserted() and time.monotonic() < end:
-            time.sleep(0.05)
-        seen.append(asserted())
 
-    awake([], body)
-    assert seen == [True] and not asserted()
+AWAKE = """
+import asyncio
+from treadmill import session
+async def main():
+    with session.keep_awake(print):
+        await asyncio.sleep(60)
+asyncio.run(main())
+"""
+
+
+@pytest.mark.keeps_awake
+@a_mac
+def test_a_killed_app_keeps_nothing_awake():
+    app = subprocess.Popen([sys.executable, "-c", AWAKE])
+    try:
+        assert become(app.pid, BOTH)
+    finally:
+        app.kill()
+        app.wait()
+    assert become(app.pid, set())

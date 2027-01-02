@@ -166,12 +166,19 @@ def stop_on_signals(target: TakesSignals) -> Iterator[None]:
 
 @contextmanager
 def keep_awake(say: Say) -> Iterator[None]:
-    """No idle sleep meanwhile: a sleeping Mac could not send Stop."""
-    problem = "could not keep the Mac awake"
-    advice = "It may go to sleep during the run, and then it cannot send Stop: keep it awake yourself."
+    """The screen stays on and the Mac awake meanwhile.
+
+    On a dark or locked screen the first press of Stop could be lost, and a sleeping Mac could not send it.
+    """
+    problem = "could not keep the screen on and the Mac awake"
+    advice = (
+        "The screen may go dark during the run, and the first press of Stop may then be lost: it may only wake "
+        "the screen. The Mac may also go to sleep, and then it cannot send Stop. Keep the screen on yourself."
+    )
     try:
         awake = subprocess.Popen(
-            [CAFFEINATE, "-i", "-w", str(os.getpid())],
+            # Display and system, until this process ends, however it does.
+            [CAFFEINATE, "-d", "-i", "-w", str(os.getpid())],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,  # else Ctrl-C would end it before Stop is confirmed
         )

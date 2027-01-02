@@ -1126,7 +1126,7 @@ class App:
     def __init__(self, folder, *argv):
         self.folder, self.out = folder, b""
         fake = folder / "caffeinate"
-        fake.write_text("#!/bin/sh\nexec sleep 60\n")
+        fake.write_text("#!/bin/sh\necho $$ \"$@\" > flags\nexec sleep 60\n")
         fake.chmod(0o755)
         self.fd, slave = pty.openpty()
         self.process = subprocess.Popen(
@@ -1320,6 +1320,39 @@ def test_a_drop_and_two_attempts_in_the_whole_app(start, tmp_path):
     assert "connected=True" in worked["detail"]
     assert drop["time"] < failed["time"] < worked["time"] and drop["distance_m"] == worked["distance_m"]
     assert "gap: the connection was lost once" in rows[-1]["detail"]
+
+
+def test_the_mac_and_its_screen_are_kept_awake_until_the_run_is_over(start, tmp_path):
+    def awake():
+        end, flags = time.monotonic() + 5, tmp_path / "flags"
+        while not (flags.exists() and flags.read_text().endswith("\n")) and time.monotonic() < end:
+            time.sleep(0.01)  # macOS can take a while over the first start of a new script
+        pid, *flags = flags.read_text().split()
+        assert flags == ["-d", "-i", "-w", str(a.process.pid)]
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    a = start("--simulate", "link-drops").going()
+    assert awake()
+    a.until("CONNECTION LOST")
+    time.sleep(0.2)
+    assert awake()
+    a.do("w.refresh(); w.reconnect.click()").until("Could not reconnect")
+    time.sleep(0.2)
+    assert awake()
+    a.do("w.refresh(); w.reconnect.click()").until("The belt is moving")
+    time.sleep(0.2)
+    a.do("w.refresh(); w.stop.click()").until("The run is complete.")
+    end = time.monotonic() + 5
+    while awake():  # the window is still open
+        assert time.monotonic() < end
+        time.sleep(0.01)
+    assert a.process.poll() is None
+    a.do("w.close()")
+    a.exit()
 
 
 def test_a_drop_while_closing_prints_the_advice(start):
