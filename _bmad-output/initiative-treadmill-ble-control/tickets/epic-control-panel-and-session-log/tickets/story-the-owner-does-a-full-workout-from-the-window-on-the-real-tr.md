@@ -4,7 +4,7 @@ type: story
 title: "The owner does a full workout from the window on the real treadmill"
 parent: epic-control-panel-and-session-log
 covers: [R7]
-after: [4, "2.9"]
+after: [6, "2.9"]
 refined: false
 hitl: true
 risk: high

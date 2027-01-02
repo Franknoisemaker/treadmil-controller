@@ -1,0 +1,587 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Treadmill Controller — PaceDeck</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#2DD4BF',
+        'on-success': '#042F2E',
+        'warning': '#FBBF24',
+        'on-warning': '#422006',
+        'danger': '#DC2626',
+        'on-danger': '#FFFFFF',
+        'danger-container': '#7F1D1D',
+        'on-danger-container': '#FECACA',
+        'light-primary': '#0058BE',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#2170E4',
+        'light-on-primary-container': '#FEFCFF',
+        'light-secondary': '#A93349',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FE7488',
+        'light-on-secondary-container': '#730425',
+        'light-tertiary': '#924700',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#B75B00',
+        'light-on-tertiary-container': '#FFFBFF',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FAF8FF',
+        'light-on-background': '#191B22',
+        'light-surface': '#FAF8FF',
+        'light-surface-dim': '#D9D9E2',
+        'light-surface-bright': '#FAF8FF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F3F3FC',
+        'light-surface-container': '#EDEDF6',
+        'light-surface-container-high': '#E7E7F0',
+        'light-surface-container-highest': '#E2E2EA',
+        'light-on-surface': '#191B22',
+        'light-surface-variant': '#DEE2F2',
+        'light-on-surface-variant': '#424754',
+        'light-outline': '#727785',
+        'light-outline-variant': '#C2C6D6',
+        'light-inverse-surface': '#2E3037',
+        'light-inverse-on-surface': '#F0F0F9',
+        'light-inverse-primary': '#ADC6FF',
+        'dark-primary': '#ADC6FF',
+        'dark-on-primary': '#002E6A',
+        'dark-primary-container': '#4D8EFF',
+        'dark-on-primary-container': '#001C46',
+        'dark-secondary': '#FFB2B9',
+        'dark-on-secondary': '#67001F',
+        'dark-secondary-container': '#891933',
+        'dark-on-secondary-container': '#FF97A3',
+        'dark-tertiary': '#FFB786',
+        'dark-on-tertiary': '#502400',
+        'dark-tertiary-container': '#DF7412',
+        'dark-on-tertiary-container': '#351600',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#111319',
+        'dark-on-background': '#E2E2EA',
+        'dark-surface': '#111319',
+        'dark-surface-dim': '#111319',
+        'dark-surface-bright': '#373940',
+        'dark-surface-container-lowest': '#0C0E14',
+        'dark-surface-container-low': '#191B22',
+        'dark-surface-container': '#1D1F26',
+        'dark-surface-container-high': '#282A30',
+        'dark-surface-container-highest': '#33343B',
+        'dark-on-surface': '#E2E2EA',
+        'dark-surface-variant': '#424754',
+        'dark-on-surface-variant': '#C2C6D6',
+        'dark-outline': '#8C909F',
+        'dark-outline-variant': '#424754',
+        'dark-inverse-surface': '#E2E2EA',
+        'dark-inverse-on-surface': '#2E3037',
+        'dark-inverse-primary': '#005AC2',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '16px',
+        'lg': '24px',
+        'xl': '32px',
+        '2xl': '48px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['56px', { lineHeight: '60px', letterSpacing: '-1.2px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '36px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-md': ['36px', { lineHeight: '40px', letterSpacing: '-0.75px', fontWeight: '700' }],
+        'display-md-mobile': ['28px', { lineHeight: '32px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased">
+  <div class="min-h-[1024px] w-full flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <div class="w-full max-w-5xl mx-auto px-md py-md md:px-lg md:py-lg flex flex-col gap-lg">
+
+      <!-- Top Connection & Mode Header -->
+      <header class="flex flex-wrap items-center justify-between gap-md pb-md border-b border-light-outline-variant dark:border-dark-outline-variant">
+        <div class="flex flex-wrap items-center gap-sm">
+          <div class="flex items-center gap-sm">
+            <span class="material-symbols-outlined text-headline-lg text-light-primary dark:text-dark-primary" aria-hidden="true">directions_run</span>
+            <span data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">PaceDeck</span>
+          </div>
+          <!-- COMPONENT: badge-warning -->
+          <span data-component-id="badge-warning" data-component-type="badge" data-component-variant="warning" role="status" class="inline-flex items-center gap-xs px-sm py-xs rounded-full bg-warning text-on-warning font-label text-label-sm">
+            <span data-design-text-token="label-sm">SIMULATED</span>
+          </span>
+          <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Nothing will move</span>
+        </div>
+
+        <div class="flex items-center gap-sm">
+          <!-- COMPONENT: badge-success -->
+          <span id="connection-badge" data-component-id="badge-success" data-component-type="badge" data-component-variant="success" role="status" class="inline-flex items-center gap-xs px-sm py-xs rounded-full bg-success text-on-success font-label text-label-sm">
+            <span data-design-text-token="label-sm" id="connection-badge-text">CONNECTED</span>
+          </span>
+
+          <!-- COMPONENT: button-with-icon -->
+          <button id="btn-reconnect" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center justify-center gap-sm min-h-10 px-md py-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-light-surface-container-highest dark:hover:bg-dark-surface-container-highest focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">refresh</span>
+            <span data-design-text-token="label-lg">Reconnect</span>
+            <span data-component-id="badge-status" data-component-type="badge" data-component-variant="status" class="hidden md:inline-flex items-center justify-center px-sm py-xs rounded-sm bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant font-mono text-mono-sm">
+              <span data-design-text-token="mono-sm">R</span>
+            </span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Hero Speed & Belt Status Banner -->
+      <section aria-label="Target speed and belt status" class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-lg flex flex-col gap-md">
+        <div class="flex flex-col md:flex-row md:items-end justify-between gap-md">
+          <div class="flex flex-col gap-xs">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Set to (target belt speed)</span>
+            <div class="flex items-center gap-sm">
+              <!-- COMPONENT: typography-display -->
+              <h1 id="hero-speed" data-component-id="typography-display" data-component-type="typography" data-component-variant="display" data-design-text-token="display-lg" class="font-display text-display-lg-mobile md:text-display-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">0.0 km/h</h1>
+              <span id="hero-speed-mph" data-design-text-token="mono-md" class="font-mono text-mono-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">(0.0 mph)</span>
+            </div>
+          </div>
+
+          <div class="flex flex-col md:items-end gap-xs">
+            <div class="flex items-center gap-sm">
+              <!-- COMPONENT: badge-dot -->
+              <span id="status-dot" data-component-id="badge-dot" data-component-type="badge" data-component-variant="dot" role="status" aria-label="Belt status" class="inline-block w-2 h-2 rounded-full bg-light-on-surface-variant dark:bg-dark-on-surface-variant"></span>
+              <span id="status-headline" data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface text-balance">Connected. The belt was not started.</span>
+            </div>
+            <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
+              Speed shown is the target command sent to the controller.
+            </p>
+          </div>
+        </div>
+
+        <!-- Speed Range Indicator -->
+        <div class="flex flex-col gap-xs pt-xs">
+          <div class="w-full h-2 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest overflow-hidden">
+            <div id="speed-bar" class="h-full bg-light-primary dark:bg-dark-primary rounded-full transition-colors duration-state-change ease-state-change" style="width: 0%;"></div>
+          </div>
+          <div class="flex items-center justify-between">
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">0.0 km/h</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">Max 20.0 km/h</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Main 2-Column Split: Controls Left, Telemetry + Log Right -->
+      <main class="grid grid-cols-1 lg:grid-cols-12 gap-lg items-start">
+
+        <!-- Left Column: Belt Controls -->
+        <section aria-label="Belt controls" class="lg:col-span-5 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-lg flex flex-col gap-md">
+          <div class="flex items-center justify-between">
+            <h2 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Belt controls</h2>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Keyboard &amp; touch</span>
+          </div>
+
+          <!-- Primary Start Action -->
+          <!-- COMPONENT: button-primary -->
+          <button id="btn-start" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="w-full inline-flex items-center justify-between gap-sm min-h-12 px-lg py-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg transition-colors duration-state-change ease-state-change hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary disabled:opacity-40 disabled:cursor-not-allowed">
+            <span class="inline-flex items-center gap-sm">
+              <span class="material-symbols-outlined text-title-md" aria-hidden="true">play_arrow</span>
+              <span data-design-text-token="label-lg">Start</span>
+            </span>
+            <span data-component-id="badge-status" data-component-type="badge" data-component-variant="status" class="hidden md:inline-flex items-center justify-center px-sm py-xs rounded-sm bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-mono text-mono-sm">
+              <span data-design-text-token="mono-sm">S</span>
+            </span>
+          </button>
+
+          <!-- Speed Stepping Row -->
+          <div class="grid grid-cols-2 gap-sm">
+            <!-- COMPONENT: button-secondary -->
+            <button id="btn-slower" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-between gap-sm min-h-12 px-md py-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-light-surface-container-highest dark:hover:bg-dark-surface-container-highest focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary disabled:opacity-40 disabled:cursor-not-allowed">
+              <span class="inline-flex items-center gap-xs">
+                <span class="material-symbols-outlined text-title-md" aria-hidden="true">remove</span>
+                <span data-design-text-token="label-lg">Slower</span>
+              </span>
+              <span data-component-id="badge-status" data-component-type="badge" data-component-variant="status" class="hidden md:inline-flex items-center justify-center px-sm py-xs rounded-sm bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant font-mono text-mono-sm">
+                <span data-design-text-token="mono-sm">D</span>
+              </span>
+            </button>
+
+            <!-- COMPONENT: button-secondary -->
+            <button id="btn-faster" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-between gap-sm min-h-12 px-md py-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-light-surface-container-highest dark:hover:bg-dark-surface-container-highest focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary disabled:opacity-40 disabled:cursor-not-allowed">
+              <span class="inline-flex items-center gap-xs">
+                <span class="material-symbols-outlined text-title-md" aria-hidden="true">add</span>
+                <span data-design-text-token="label-lg">Faster</span>
+              </span>
+              <span data-component-id="badge-status" data-component-type="badge" data-component-variant="status" class="hidden md:inline-flex items-center justify-center px-sm py-xs rounded-sm bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant font-mono text-mono-sm">
+                <span data-design-text-token="mono-sm">U</span>
+              </span>
+            </button>
+          </div>
+
+          <!-- Emergency STOP -->
+          <div class="pt-sm border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-sm">
+            <!-- COMPONENT: button-destructive -->
+            <button id="btn-stop" data-component-id="button-destructive" data-component-type="button" data-component-variant="destructive" type="button" class="w-full inline-flex items-center justify-between gap-sm min-h-16 px-lg py-md rounded bg-danger text-on-danger font-headline text-headline-md transition-colors duration-state-change ease-state-change hover:opacity-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger disabled:opacity-40 disabled:cursor-not-allowed">
+              <span class="inline-flex items-center gap-sm">
+                <span class="material-symbols-outlined text-headline-lg" aria-hidden="true">stop_circle</span>
+                <span data-design-text-token="headline-md">STOP</span>
+              </span>
+              <span class="hidden md:inline-flex items-center justify-center px-sm py-xs rounded-sm bg-danger-container text-on-danger-container font-mono text-mono-sm">
+                <span data-design-text-token="mono-sm">Space</span>
+              </span>
+            </button>
+
+            <!-- New Run -->
+            <!-- COMPONENT: button-secondary-disabled -->
+            <button id="btn-new-run" data-component-id="button-secondary-disabled" data-component-type="button" data-component-variant="secondary" type="button" disabled class="w-full inline-flex items-center justify-center gap-sm min-h-12 px-md py-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-light-surface-container-highest dark:hover:bg-dark-surface-container-highest focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary disabled:opacity-40 disabled:cursor-not-allowed">
+              <span class="material-symbols-outlined text-title-md" aria-hidden="true">restart_alt</span>
+              <span data-design-text-token="label-lg">New run</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Right Column: Telemetry Grid + Diagnostic Console -->
+        <div class="lg:col-span-7 flex flex-col gap-lg">
+
+          <!-- 6-Cell Telemetry Grid -->
+          <section aria-label="Session telemetry" class="grid grid-cols-2 sm:grid-cols-3 gap-sm items-stretch">
+            <!-- COMPONENT: card-outlined -->
+            <article data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-md flex flex-col justify-between gap-xs">
+              <header>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">State</span>
+              </header>
+              <div>
+                <p id="metric-state" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface">idle</p>
+              </div>
+            </article>
+
+            <!-- COMPONENT: card-outlined -->
+            <article data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-md flex flex-col justify-between gap-xs">
+              <header>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Waiting to be sent</span>
+              </header>
+              <div>
+                <p id="metric-pending" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface">none</p>
+              </div>
+            </article>
+
+            <!-- COMPONENT: card-outlined -->
+            <article data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-md flex flex-col justify-between gap-xs">
+              <header>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Elapsed time</span>
+              </header>
+              <div>
+                <p id="metric-elapsed" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">0:00</p>
+              </div>
+            </article>
+
+            <!-- COMPONENT: card-outlined -->
+            <article data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-md flex flex-col justify-between gap-xs">
+              <header>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Total running time</span>
+              </header>
+              <div>
+                <p id="metric-total-time" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">0:00</p>
+              </div>
+            </article>
+
+            <!-- COMPONENT: card-outlined -->
+            <article data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-md flex flex-col justify-between gap-xs">
+              <header>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Distance (estimate)</span>
+              </header>
+              <div>
+                <p id="metric-distance" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">0 m</p>
+              </div>
+            </article>
+
+            <!-- COMPONENT: card-outlined -->
+            <article data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-md flex flex-col justify-between gap-xs">
+              <header>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Hardware unit</span>
+              </header>
+              <div>
+                <p data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface">mph</p>
+              </div>
+            </article>
+          </section>
+
+          <!-- Live Connection & Protocol Diagnostic Log -->
+          <!-- COMPONENT: card-filled -->
+          <article data-component-id="card-filled" data-component-type="card" data-component-variant="filled" class="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant p-md flex flex-col gap-sm">
+            <header class="flex items-center justify-between gap-sm pb-sm border-b border-light-outline-variant dark:border-dark-outline-variant">
+              <div class="flex items-center gap-sm">
+                <span class="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">terminal</span>
+                <h2 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Connection &amp; protocol log</h2>
+              </div>
+              <!-- COMPONENT: button-icon -->
+              <button id="btn-clear-log" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Clear log" class="inline-flex items-center justify-center w-10 h-10 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant transition-colors duration-state-change ease-state-change hover:text-light-on-surface dark:hover:text-dark-on-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary">
+                <span class="material-symbols-outlined text-title-md" aria-hidden="true">delete_sweep</span>
+              </button>
+            </header>
+
+            <div id="diagnostic-log" role="log" aria-live="polite" class="max-h-56 overflow-y-auto flex flex-col gap-xs pr-xs font-mono text-mono-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              <p data-design-text-token="mono-md" class="text-pretty">If the connection drops: Reconnect (r) tries once to connect again, closing the window leaves. Meanwhile the app cannot stop the belt.</p>
+              <p data-design-text-token="mono-md" class="text-pretty">The speed shown is the one the treadmill is set to, not what the belt does.</p>
+              <p data-design-text-token="mono-md" class="text-light-primary dark:text-dark-primary text-balance">-&gt; what is your speed range? (02 50 02 52 03)</p>
+              <p data-design-text-token="mono-md">The treadmill&#39;s speed unit: mph.</p>
+              <p data-design-text-token="mono-md" class="text-success">Ready: the treadmill is at rest.</p>
+            </div>
+          </article>
+
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const MAX_SPEED = 20.0;
+      const STEP_SPEED = 0.5;
+      const START_SPEED = 2.0;
+
+      let state = 'idle'; // 'idle' | 'running' | 'stopped'
+      let speedKmh = 0.0;
+      let elapsedSec = 0;
+      let totalRunSec = 0;
+      let distanceM = 0;
+      let timerId = null;
+
+      const heroSpeed = document.getElementById('hero-speed');
+      const heroSpeedMph = document.getElementById('hero-speed-mph');
+      const speedBar = document.getElementById('speed-bar');
+      const statusHeadline = document.getElementById('status-headline');
+      const statusDot = document.getElementById('status-dot');
+      const metricState = document.getElementById('metric-state');
+      const metricPending = document.getElementById('metric-pending');
+      const metricElapsed = document.getElementById('metric-elapsed');
+      const metricTotalTime = document.getElementById('metric-total-time');
+      const metricDistance = document.getElementById('metric-distance');
+      const diagnosticLog = document.getElementById('diagnostic-log');
+
+      const btnStart = document.getElementById('btn-start');
+      const btnFaster = document.getElementById('btn-faster');
+      const btnSlower = document.getElementById('btn-slower');
+      const btnStop = document.getElementById('btn-stop');
+      const btnNewRun = document.getElementById('btn-new-run');
+      const btnReconnect = document.getElementById('btn-reconnect');
+      const btnClearLog = document.getElementById('btn-clear-log');
+
+      function formatTime(sec) {
+        const m = Math.floor(sec / 60);
+        const s = sec % 60;
+        return m + ':' + (s < 10 ? '0' : '') + s;
+      }
+
+      function appendLog(text, toneClass) {
+        const p = document.createElement('p');
+        p.setAttribute('data-design-text-token', 'mono-md');
+        p.className = 'text-pretty' + (toneClass ? ' ' + toneClass : '');
+        p.textContent = text;
+        diagnosticLog.appendChild(p);
+        diagnosticLog.scrollTop = diagnosticLog.scrollHeight;
+      }
+
+      function queueCommand(cmd, finalCallback) {
+        metricPending.textContent = cmd;
+        setTimeout(function () {
+          metricPending.textContent = 'none';
+          if (finalCallback) finalCallback();
+        }, 120);
+      }
+
+      function render() {
+        const mph = (speedKmh * 0.621371).toFixed(1);
+        heroSpeed.textContent = speedKmh.toFixed(1) + ' km/h';
+        heroSpeedMph.textContent = '(' + mph + ' mph)';
+        speedBar.style.width = Math.min(100, (speedKmh / MAX_SPEED) * 100) + '%';
+
+        metricState.textContent = state;
+        metricElapsed.textContent = formatTime(elapsedSec);
+        metricTotalTime.textContent = formatTime(totalRunSec);
+        metricDistance.textContent = Math.round(distanceM) + ' m';
+
+        btnStart.disabled = state === 'running';
+        btnNewRun.disabled = state === 'running' || (elapsedSec === 0 && totalRunSec === 0);
+
+        if (state === 'running') {
+          statusHeadline.textContent = 'Belt running at ' + speedKmh.toFixed(1) + ' km/h.';
+          statusDot.className = 'inline-block w-2 h-2 rounded-full bg-success';
+        } else if (state === 'stopped') {
+          statusHeadline.textContent = 'Stopped. The belt is at rest.';
+          statusDot.className = 'inline-block w-2 h-2 rounded-full bg-warning';
+        } else {
+          statusHeadline.textContent = 'Connected. The belt was not started.';
+          statusDot.className = 'inline-block w-2 h-2 rounded-full bg-light-on-surface-variant dark:bg-dark-on-surface-variant';
+        }
+      }
+
+      function startTimer() {
+        if (timerId) return;
+        timerId = setInterval(function () {
+          if (state === 'running') {
+            elapsedSec += 1;
+            totalRunSec += 1;
+            distanceM += (speedKmh * 1000) / 3600;
+            render();
+          }
+        }, 1000);
+      }
+
+      function handleStart() {
+        if (state === 'running') return;
+        state = 'running';
+        if (speedKmh === 0) speedKmh = START_SPEED;
+        queueCommand('start', function () {
+          appendLog('-> start belt (' + speedKmh.toFixed(1) + ' km/h)', 'text-light-primary dark:text-dark-primary');
+        });
+        startTimer();
+        render();
+      }
+
+      function handleFaster() {
+        if (state !== 'running') {
+          handleStart();
+          return;
+        }
+        speedKmh = Math.min(MAX_SPEED, Math.round((speedKmh + STEP_SPEED) * 10) / 10);
+        queueCommand('speed ' + speedKmh.toFixed(1), function () {
+          appendLog('-> set speed ' + speedKmh.toFixed(1) + ' km/h', 'text-light-primary dark:text-dark-primary');
+        });
+        render();
+      }
+
+      function handleSlower() {
+        if (state !== 'running') return;
+        speedKmh = Math.max(0.5, Math.round((speedKmh - STEP_SPEED) * 10) / 10);
+        queueCommand('speed ' + speedKmh.toFixed(1), function () {
+          appendLog('-> set speed ' + speedKmh.toFixed(1) + ' km/h', 'text-light-primary dark:text-dark-primary');
+        });
+        render();
+      }
+
+      function handleStop() {
+        state = 'stopped';
+        speedKmh = 0.0;
+        if (timerId) {
+          clearInterval(timerId);
+          timerId = null;
+        }
+        queueCommand('STOP', function () {
+          appendLog('!! STOP command sent — belt halted.', 'text-danger');
+        });
+        render();
+      }
+
+      function handleNewRun() {
+        if (state === 'running') return;
+        state = 'idle';
+        speedKmh = 0.0;
+        elapsedSec = 0;
+        totalRunSec = 0;
+        distanceM = 0;
+        appendLog('Session counters reset. Ready for new run.', 'text-success');
+        render();
+      }
+
+      function handleReconnect() {
+        appendLog('-> Reconnect requested... link verified (SIMULATED).', 'text-warning');
+      }
+
+      btnStart.addEventListener('click', handleStart);
+      btnFaster.addEventListener('click', handleFaster);
+      btnSlower.addEventListener('click', handleSlower);
+      btnStop.addEventListener('click', handleStop);
+      btnNewRun.addEventListener('click', handleNewRun);
+      btnReconnect.addEventListener('click', handleReconnect);
+      btnClearLog.addEventListener('click', function () {
+        diagnosticLog.innerHTML = '';
+        appendLog('Log cleared. Ready.', 'text-success');
+      });
+
+      document.addEventListener('keydown', function (e) {
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+        const k = e.key.toLowerCase();
+        if (e.code === 'Space') {
+          e.preventDefault();
+          handleStop();
+        } else if (k === 's') {
+          handleStart();
+        } else if (k === 'u') {
+          handleFaster();
+        } else if (k === 'd') {
+          handleSlower();
+        } else if (k === 'r') {
+          handleReconnect();
+        }
+      });
+
+      render();
+    })();
+  </script>
+
+
+</body></html>

@@ -8,7 +8,8 @@ sources:
   - _bmad-output/initiative-treadmill-ble-control/prd-treadmill-ble-control/prd-treadmill-ble-control.md
   - docs/prd.md
   - docs/hardware/fs-9f1b07.md
-companions: []
+companions:
+  - _bmad-output/initiative-treadmill-ble-control/tickets/epic-control-panel-and-session-log/imports/stitch-pacedeck-2027-01-01.html
 after: []
 refined: true
 risk: high
@@ -58,6 +59,7 @@ The owner runs a whole workout from a window and afterwards has a CSV that shows
 - prd — _bmad-output/initiative-treadmill-ble-control/prd-treadmill-ble-control/prd-treadmill-ble-control.md, OKRs, Journeys, Epic map E03
 - prd — docs/prd.md, Stories 4.1 and 4.2 (pause and incline no longer apply)
 - hardware — docs/hardware/fs-9f1b07.md, Belt test over FitShow
+- design — _bmad-output/initiative-treadmill-ble-control/tickets/epic-control-panel-and-session-log/imports/stitch-pacedeck-2027-01-01.html (the owner's Google Stitch export; for the look only)
 
 ## Notes
 
@@ -68,6 +70,7 @@ The owner runs a whole workout from a window and afterwards has a CSV that shows
 - Decision: 2026-12-31 — 3.1 to 3.4 are approved for unattended building, at the owner's request. This comes before the first real run of 2.3; what that run changes is fixed afterwards.
 - Decision: 2026-12-31 — 3.1 to 3.5 form one line, because they all change the window. Only 3.4 waits for 2.4 (reconnect), so 3.1 to 3.3 can be built before it.
 - Decision: 2026-12-31 — no epic PRD, UX or architecture document, at personal stakes, as for the initiative.
+- Decision: 2027-01-01 — the window gets the owner's Google Stitch design, as story 3.6 (owner). It is built before 3.5, so that the real workout is done once, in the final window, and after 2.9, which changes the same run and its warnings. Only the look comes from the design: the requirements above do not change, and C3 (PySide6) holds.
 - Assumption: a workout lasts from the first start until the window is closed.
 - Source conflict: both PRDs list pause, and the initiative PRD still says control goes over FTMS. The dated decisions here and in Epic 2 win until the PRDs are updated.
 - Waits on epic-drive-the-treadmill because: the window calls its commands and shows its readings.

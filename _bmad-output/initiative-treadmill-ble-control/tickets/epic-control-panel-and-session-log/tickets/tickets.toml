@@ -49,13 +49,25 @@ risk = "high"
 refine = true
 
 [[entry]]
+id = 6
+type = "story"
+title = "The window has the owner's new design"
+description = "The window gets the look the owner designed in Google Stitch, with the set speed and Stop easier to read and hit from the belt. What it does stays as it is."
+verify = "pytest runs the simulated runs of 3.1 to 3.4 through the new window, and pictures of each state, drawn without a screen, are compared with the owner's design."
+covers = ["R1", "R2", "R3", "R4"]
+after = [4, "2.9"]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
 id = 5
 type = "story"
 title = "The owner does a full workout from the window on the real treadmill"
 description = "The owner runs the window on the real treadmill, first beside the belt and then for a whole workout, and corrects the estimated distance."
 verify = "The hardware record holds the real runs, and the workout's CSV gives the three goals and a distance that agrees with the tape."
 covers = ["R7"]
-after = [4, "2.9"]
+after = [6, "2.9"]
 hitl = true
 risk = "high"
 refine = true
